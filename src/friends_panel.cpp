@@ -1587,12 +1587,10 @@ void AddFonts(ImGuiIO& io) {
 			if (std::filesystem::is_regular_file(path, error)) {
 				ImFontConfig config;
 				config.Flags = ImFontFlags_NoLoadError;
-				// Sharp small text: glyphs snapped to whole pixels, no sub-pixel oversampling (it
-				// blurs at panel sizes), a little more ink for thin strokes on the dark panel.
-				config.PixelSnapH         = true;
-				config.OversampleH        = 1;
-				config.OversampleV        = 1;
-				config.RasterizerMultiply = 1.15f;
+				// A little more ink for thin strokes on the dark panel. Sharp small text needs the
+				// game's font atlas on FreeType with hinting (see README); ImGui cannot give one
+				// font its own FreeType loader yet.
+				config.RasterizerMultiply = 1.1f;
 				if (ImFont* font = io.Fonts->AddFontFromFileTTF(path, 0.0f, &config)) return font;
 			}
 		}
@@ -1610,7 +1608,7 @@ void AddFonts(ImGuiIO& io) {
 
 void Draw(float width, float height, float top) {
 	if (!g_enabled.load(std::memory_order_acquire)) return;
-	g_ui.scale = std::clamp(height / 800.0f, 0.95f, 2.6f);
+	g_ui.scale = std::clamp(height / 800.0f, 1.0f, 2.6f); // never below the designed sizes: small text stays readable
 	const ImVec2 framebuffer_scale = ImGui::GetIO().DisplayFramebufferScale;
 	g_draw_scale_x.store(framebuffer_scale.x > 0.0f ? framebuffer_scale.x : 1.0f, std::memory_order_relaxed);
 	g_draw_scale_y.store(framebuffer_scale.y > 0.0f ? framebuffer_scale.y : 1.0f, std::memory_order_relaxed);

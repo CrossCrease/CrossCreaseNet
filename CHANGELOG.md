@@ -13,3 +13,8 @@ Changes to the CrossCrease friends panel. Semantic versioning; the version is in
   it (for example Be A Pro, or an Online Versus match with the score, period and clock), from the
   game's `Host::where`.
 - Challenges only to friends in the same game and version.
+- Sharp text: text sizes and positions in whole pixels, a little more ink for thin strokes, never
+  smaller than the designed sizes (scale at least 1.0); the README tells games to put their ImGui
+  font atlas on FreeType with light hinting. Mouse positions follow the game's ImGui space at
+  Windows display scaling above 100 %.
+- The service's own reason is shown when friends are not available.

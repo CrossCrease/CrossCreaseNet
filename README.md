@@ -29,7 +29,14 @@ add_subdirectory(externals/friends-panel)
 target_link_libraries(game PRIVATE crosscrease_friends_panel)
 ```
 
-and give the panel a `Host` (see [include/crosscrease/friends_panel.h](include/crosscrease/friends_panel.h)):
+For sharp text, put the game's ImGui font atlas on FreeType with light hinting before adding fonts
+(build `misc/freetype/imgui_freetype.cpp`, linked to FreeType):
+`io.Fonts->SetFontLoader(ImGuiFreeType::GetFontLoader()); io.Fonts->FontLoaderFlags = ImGuiFreeTypeLoaderFlags_LightHinting;`.
+ImGui (1.92/1.93) cannot give a single font its own FreeType loader. stb_truetype has no hinting
+and looks soft at the panel's 11-16 px. Text sizes and positions are whole pixels, and text
+follows the display scaling (`DisplayFramebufferScale`).
+
+Then give the panel a `Host` (see [include/crosscrease/friends_panel.h](include/crosscrease/friends_panel.h)):
 
 | Host part | What the game supplies |
 | --- | --- |
