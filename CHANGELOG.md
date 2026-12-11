@@ -4,6 +4,10 @@ Changes to the CrossCrease friends panel. Semantic versioning; the version is in
 
 ## Unreleased
 
+- Player list: "NHL 27 players" on top of the friends list shows how many of the game's CrossCreaseNet players are online
+  and opens the list of every player of the game (online now first, with game and place, then everyone by name, 50 at a
+  time), each with Add. Straight from the ID service (`players` with `game`). Friends in the CrossCrease launcher now show
+  "In the launcher" instead of "Online".
 - Your ID: the view's text and buttons no longer run under its scrollbar.
 - The Join CrossCreaseNet card and its notice say that joining lets you chat with friends across every CrossCrease NHL game (NHL 17, NHL 20, NHL 27).
 
