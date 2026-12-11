@@ -12,6 +12,12 @@
 #include <sstream>
 #include <system_error>
 #include <vector>
+#include <cstdio>
+
+#if !defined(_WIN32)
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
@@ -149,8 +155,18 @@ bool Save(const Account& account) {
 	if (path.empty()) return false;
 	std::error_code error;
 	std::filesystem::create_directories(path.parent_path(), error);
-	const auto temporary = path.parent_path() / (path.filename().string() + ".tmp");
+	// A name of its own: the launcher and other games may write the same file at the same time.
+	char unique[32];
+	std::snprintf(unique, sizeof(unique), ".%llx.tmp",
+	              static_cast<unsigned long long>(std::chrono::steady_clock::now().time_since_epoch().count()));
+	const auto temporary = path.parent_path() / (path.filename().string() + unique);
 	{
+#if !defined(_WIN32)
+		// Readable by this user only (the secret signs in as the player).
+		const int descriptor = ::open(temporary.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+		if (descriptor < 0) return false;
+		::close(descriptor);
+#endif
 		std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
 		if (!out) return false;
 		out << nlohmann::json {{"schema", 1}, {"id", account.id}, {"name", account.name}, {"secret", account.secret}}
@@ -159,6 +175,7 @@ bool Save(const Account& account) {
 		if (!out) return false;
 	}
 	std::filesystem::rename(temporary, path, error);
+	if (error) std::filesystem::remove(temporary, error);
 	return !error;
 }
 
@@ -167,10 +184,13 @@ void Remove() {
 	if (const auto path = FilePath(); !path.empty()) std::filesystem::remove(path, error);
 }
 
+// CROSSCREASE_ID_URL is for a local test service only: http://127.0.0.1, http://localhost or
+// http://[::1], with an optional port and path. Anything else (another host, https elsewhere) is
+// ignored, so a changed environment cannot send names and passwords to someone else.
 std::string ServiceUrl() {
+	static const std::regex local(R"(http://(127\.0\.0\.1|localhost|\[::1\])(:[0-9]{1,5})?(/[A-Za-z0-9/_.-]*)?)");
 	const std::string over = Env("CROSSCREASE_ID_URL");
-	if (over.rfind("https://", 0) == 0) return over;
-	if (over.rfind("http://127.0.0.1", 0) == 0 || over.rfind("http://localhost", 0) == 0) return over;
+	if (!over.empty() && std::regex_match(over, local)) return over;
 	return DEFAULT_URL;
 }
 

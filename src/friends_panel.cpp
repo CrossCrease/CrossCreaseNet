@@ -9,6 +9,7 @@
 #include "id_account.h"
 
 #include "imgui.h"
+#include "imgui_internal.h" // ClearActiveID: drop ImGui's copy of a typed password
 
 #include <SDL3/SDL.h>
 #include <nlohmann/json.hpp>
@@ -140,6 +141,7 @@ struct Model {
 	std::vector<Toast>     toasts;
 	// CrossCreaseNet: this game account has no CrossCrease ID yet (the server said notLinked).
 	bool                   not_linked = false;
+	std::string            link_account;    // this game's account, as the game server named it
 	std::string            id_name;         // the ID this PC is signed in to (the shared ID file), if any
 	bool                   joining = false; // a create / sign-in request is on its way
 	bool                   linking = false; // linking this game to the ID in the ID file
@@ -516,7 +518,12 @@ bool LinkFromIdFile(bool now) {
 		g_model.linking = account && CanReachIdService();
 		Touch();
 	}
-	if (!account || !CanReachIdService()) return false;
+	std::string game_account;
+	{
+		std::lock_guard lock(g_mutex);
+		game_account = g_model.link_account;
+	}
+	if (!account || !CanReachIdService() || game_account.empty()) return false;
 	struct Done {
 		~Done() {
 			std::lock_guard lock(g_mutex);
@@ -524,9 +531,18 @@ bool LinkFromIdFile(bool now) {
 			Touch();
 		}
 	} done;
-	const Reply ticket = IdService(IdAccount::SignedRequest(*account, {{"op", "ticket"}, {"game", g_host.game}}));
-	if (ticket.status == 401) {
-		// This PC was signed out (password changed elsewhere, or too many PCs): sign in again.
+	// The ticket links only this game account, once: copied off the (unencrypted) game connection it
+	// is of no use to anyone else.
+	const Reply ticket = IdService(IdAccount::SignedRequest(*account, {{"op", "ticket"}, {"game", g_host.game},
+	                                                                  {"account", game_account}}));
+	if (ticket.status == 401 && ticket.body.contains("clock")) {
+		std::lock_guard lock(g_mutex);
+		g_model.join_error = Str(ticket.body, "error");
+		Touch();
+		return false;
+	}
+	if (ticket.status == 401 && Bool(ticket.body, "signedOut")) {
+		// This PC was signed out (password changed, signed out elsewhere, or too many PCs).
 		IdAccount::Remove();
 		std::lock_guard lock(g_mutex);
 		g_model.id_name.clear();
@@ -550,12 +566,21 @@ bool LinkFromIdFile(bool now) {
 
 // "Join CrossCreaseNet": a new ID (id_register) or signing this PC in (id_signin), straight to the
 // ID service over HTTPS; then the shared ID file is written and this game's account linked.
-void JoinOrSignIn(const Json& action) {
+void Wipe(std::string& text) {
+	volatile char* p = text.data();
+	for (size_t i = 0; i < text.size(); i++) p[i] = '\0';
+	text.clear();
+}
+
+void JoinOrSignIn(Json& action) {
 	const bool  create = action.value("op", "") == "id_register";
-	const Reply reply  = IdService(Json {{"op", create ? "register" : "signin"},
-	                                     {"name", action.value("name", "")},
-	                                     {"password", action.value("password", "")}}
-	                                   .dump());
+	std::string body   = Json {{"op", create ? "register" : "signin"},
+	                           {"name", action.value("name", "")},
+	                           {"password", action.value("password", "")}}
+	                       .dump();
+	if (action.contains("password") && action["password"].is_string()) Wipe(action["password"].get_ref<std::string&>());
+	const Reply reply = IdService(body);
+	Wipe(body);
 	std::string error;
 	if (reply.status == 200) {
 		const IdAccount::Account account {Str(reply.body, "id"), Str(reply.body, "name"), Str(reply.body, "secret")};
@@ -651,6 +676,7 @@ void Worker() {
 				// notLinked: no CrossCrease ID for this account yet. NHL 27 still answers with its own
 				// friends (200); NHL 17 and NHL 20 have none (404).
 				g_model.not_linked = Bool(reply.body, "notLinked");
+				if (g_model.not_linked) g_model.link_account = Str(reply.body, "account");
 				if (reply.status == 200) {
 					ApplyState(g_model, seen, reply.body, asked_peer, open);
 				} else {
@@ -796,8 +822,8 @@ struct Ui {
 	// Join CrossCreaseNet
 	bool              join_create = true; // Create ID (true) or Sign in
 	char              id_name[24] {};
-	char              password[132] {};
-	char              password2[132] {};
+	char              password[129 * 4] {}; // 128 characters of any script (UTF-8)
+	char              password2[129 * 4] {};
 };
 
 Ui g_ui;
@@ -1487,7 +1513,8 @@ void DrawJoin(Model& model, float width) {
 	submit |= Button(action, true, false, width);
 	if (model.joining) ImGui::EndDisabled();
 	if (submit && !model.joining) {
-		const std::string name = g_ui.id_name, password = g_ui.password;
+		const std::string name = g_ui.id_name;
+		std::string       password = g_ui.password;
 		if (name.empty() || password.empty()) {
 			model.join_error = "Enter your CrossCrease name and password.";
 		} else if (g_ui.join_create && password != g_ui.password2) {
@@ -1499,7 +1526,9 @@ void DrawJoin(Model& model, float width) {
 			model.join_error.clear();
 			Queue({{"op", g_ui.join_create ? "id_register" : "id_signin"}, {"name", name}, {"password", password}});
 			ClearPasswords();
+			ImGui::ClearActiveID(); // ImGui keeps its own copy of the text being edited
 		}
+		Wipe(password);
 	}
 	ImGui::Dummy({0, S(4)});
 	ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + width);

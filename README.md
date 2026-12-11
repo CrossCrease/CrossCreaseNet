@@ -59,7 +59,8 @@ The game calls `ProcessInput` and `Tick` from its event loop, and `AddFonts`, `F
 `challenge`, `challenge_respond`, `challenge_cancel`).
 
 The game server must also accept `link` (`ticket`), answering a state request for a game account
-with no CrossCrease ID with `"notLinked": true` (404 when it has no friends of its own, or 200 with
+with no CrossCrease ID with `"notLinked": true` and `"account"` (that game account, which the ticket is
+made for) (404 when it has no friends of its own, or 200 with
 them, as NHL 27 does).
 
 ## Join CrossCreaseNet
@@ -89,7 +90,7 @@ One file per user, shared by the CrossCrease launcher and every game:
 The secret signs this PC's requests; it is not the password and is never sent. Changing the
 password signs every PC out (the ID service then answers 401, and the panel removes the file and
 asks to sign in again). The ID service address is `https://id.crosscrease.com/v1`;
-`CROSSCREASE_ID_URL` (HTTPS, or `http://127.0.0.1...` for a local test service) and
+`CROSSCREASE_ID_URL` (only `http://127.0.0.1`, `http://localhost` or `http://[::1]`, for a local test service) and
 `CROSSCREASE_ID_FILE` override address and file for tests.
 
 **Never fork the panel per game.** A feature added here reaches every game; game-specific code

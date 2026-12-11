@@ -4,6 +4,11 @@ Changes to the CrossCrease friends panel. Semantic versioning; the version is in
 
 ## Unreleased
 
+- Security review fixes: tickets name this game's account (from the server's `notLinked` answer) so a
+  copied ticket cannot link anyone else; the ID file is removed only on a real sign-out (`signedOut`), and a
+  wrong PC clock shows a message instead; `CROSSCREASE_ID_URL` accepts only a local test address; the ID
+  file is written under a unique temporary name (and readable by the user only on Linux); typed passwords
+  are wiped from the panel's copies and ImGui's edit buffer after sending.
 - "Join CrossCreaseNet": a player without a CrossCrease ID creates one (name and password) or
   signs in right in the panel, in every game. Name and password go only to the ID service over
   HTTPS; the PC keeps its ID in one file shared with the launcher and every game, and each game
