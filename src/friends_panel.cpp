@@ -46,6 +46,11 @@ constexpr auto POLL_REFUSED = std::chrono::seconds(60); // 401/404: sign-in prob
 constexpr auto TOAST_SHORT  = std::chrono::seconds(7);
 constexpr auto TOAST_LONG   = std::chrono::seconds(15);
 constexpr auto SEARCH_DELAY = std::chrono::milliseconds(300);
+// The game's player list (Add friends) refreshes this often while it is shown; the count in the
+// friends list while the panel is open.
+constexpr auto EVERYONE_OPEN  = std::chrono::seconds(10);
+constexpr auto EVERYONE_COUNT = std::chrono::seconds(30);
+constexpr size_t EVERYONE_PAGE = 50; // the ID service's page (PLAYERS_PAGE)
 constexpr size_t MAX_TOASTS   = 3;
 constexpr size_t MAX_MESSAGES = 200;
 constexpr size_t MAX_TEXT     = 240;
@@ -92,6 +97,13 @@ struct Friend {
 
 struct Player {
 	std::string id, name, relation;
+};
+
+// A player of this game on CrossCreaseNet (the player list): online ones carry their presence.
+struct Listed {
+	std::string id, name, relation;
+	std::string status, mode, game, game_name, version, where; // empty status: offline
+	std::string name_here; // the name in this game (gameName offline; nameIn while elsewhere)
 };
 
 struct Challenge {
@@ -158,6 +170,13 @@ struct Model {
 	bool                   discord_connect = false; // adding Discord to this ID (Your ID), not signing in
 	bool                   discord_need_name = false;
 	std::string            discord_name, discord_suggested;
+	// Every player of this game on CrossCreaseNet (the ID service's "players", with "game").
+	std::vector<Listed>    everyone_online, everyone;
+	int                    everyone_registered = -1; // -1: not loaded yet
+	int                    everyone_online_total = 0, everyone_in_game = 0, everyone_total = 0;
+	bool                   everyone_no_id = false;   // this PC has no ID file: the list needs it
+	bool                   everyone_busy  = false;
+	std::string            everyone_error;
 };
 
 std::mutex              g_mutex;
@@ -803,6 +822,80 @@ void StartDiscord(bool connect) {
 	std::thread(PollDiscord, generation).detach();
 }
 
+Listed ListedFrom(const Json& item) {
+	Listed p;
+	p.id       = Str(item, "id");
+	p.name     = Str(item, "name");
+	p.relation = Str(item, "relation");
+	p.status   = Str(item, "status");
+	p.mode     = Str(item, "mode");
+	p.game     = Str(item, "game");
+	p.game_name = Str(item, "gameName");
+	p.version  = Str(item, "version");
+	p.where    = WhereText(item.value("where", Json()));
+	if (p.status == "offline") p.status.clear();
+	p.name_here = p.status.empty() ? p.game_name : Str(item, "nameIn");
+	if (!p.status.empty() && p.name_here.empty() && p.game == g_host.game) p.name_here = p.game_name;
+	return p;
+}
+
+// The game's player list straight from the ID service, signed with this PC's ID file (no game
+// server needs to know the op). more: the next page of offline players.
+void FetchEveryone(bool more) {
+	const auto account = IdAccount::Load();
+	size_t     offset  = 0;
+	{
+		std::lock_guard lock(g_mutex);
+		g_model.everyone_no_id = !account.has_value();
+		if (!account || !CanReachIdService()) {
+			g_model.everyone_busy = false;
+			if (account) g_model.everyone_error = "CrossCreaseNet cannot be reached from this game.";
+			Touch();
+			return;
+		}
+		if (more) offset = g_model.everyone.size();
+	}
+	Json data = {{"op", "players"}, {"offset", static_cast<int>(offset)}};
+	if (!g_host.game.empty()) data["game"] = g_host.game;
+	const Reply reply = IdService(IdAccount::SignedRequest(*account, data));
+	std::lock_guard lock(g_mutex);
+	g_model.everyone_busy = false;
+	if (reply.status != 200 || !reply.body.is_object()) {
+		// An ID service without the game filter answers 400: say so plainly.
+		g_model.everyone_error = reply.status == 400 ? "The player list is not available yet." : FailText(reply);
+		Touch();
+		return;
+	}
+	g_model.everyone_error.clear();
+	std::vector<Listed> online, page;
+	for (const auto& item: reply.body.value("online", Json::array()))
+		if (item.is_object()) online.push_back(ListedFrom(item));
+	for (const auto& item: reply.body.value("players", Json::array()))
+		if (item.is_object()) page.push_back(ListedFrom(item));
+	g_model.everyone_online = std::move(online);
+	if (more) {
+		for (auto& p: page) {
+			const bool known = std::any_of(g_model.everyone.begin(), g_model.everyone.end(),
+			                               [&](const Listed& q) { return q.id == p.id; });
+			if (!known) g_model.everyone.push_back(std::move(p));
+		}
+	} else {
+		// A refresh replaces the first page and keeps the pages loaded after it.
+		std::vector<Listed> merged = std::move(page);
+		for (size_t i = EVERYONE_PAGE; i < g_model.everyone.size(); ++i) {
+			const auto& q = g_model.everyone[i];
+			const bool known = std::any_of(merged.begin(), merged.end(), [&](const Listed& m) { return m.id == q.id; });
+			if (!known) merged.push_back(q);
+		}
+		g_model.everyone = std::move(merged);
+	}
+	g_model.everyone_registered   = static_cast<int>(Int(reply.body, "registered"));
+	g_model.everyone_online_total = static_cast<int>(Int(reply.body, "onlineTotal"));
+	g_model.everyone_in_game      = static_cast<int>(Int(reply.body, "inGame"));
+	g_model.everyone_total        = static_cast<int>(Int(reply.body, "total"));
+	Touch();
+}
+
 void Worker() {
 	Seen seen;
 	auto wait = std::chrono::milliseconds(0);
@@ -828,6 +921,10 @@ void Worker() {
 		if (local_op == "id_make_code" || local_op == "id_password") {
 			AccountAction(action);
 			action = Json();
+			continue;
+		}
+		if (local_op == "everyone") {
+			FetchEveryone(action.value("more", false));
 			continue;
 		}
 		if (local_op == "id_discord") {
@@ -1077,6 +1174,7 @@ struct Ui {
 	char              password[129 * 4] {}; // 128 characters of any script (UTF-8)
 	char              password2[129 * 4] {};
 	bool              id_file = false; // this PC has the ID file (read when Your ID opens)
+	Clock::time_point everyone_asked;  // the player list was last asked for
 };
 
 Ui g_ui;
@@ -1127,6 +1225,7 @@ std::string ActivityText(const Friend& f) {
 	if (f.status == "searching") return "Searching Online Versus" + (f.mode.empty() ? std::string() : " \xC2\xB7 " + ModeLabel(f.mode));
 	if (f.status == "versus") return "In Online Versus";
 	if (f.status == "chel") return f.game == "nhl27" ? "In World of CHEL" : "In EASHL";
+	if (f.status == "launcher") return "In the launcher";
 	if (f.status == "offline" || f.status.empty()) return "Offline";
 	return "Online";
 }
@@ -1452,8 +1551,54 @@ void DrawJoinCard(Model& model, float width) {
 	ImGui::Dummy({width, S(8)});
 }
 
+// Asks for the player list when it is older than `every` (or never loaded).
+void AskEveryone(Model& model, Clock::duration every, bool more = false) {
+	if (model.everyone_busy) return;
+	if (!more && Clock::now() - g_ui.everyone_asked < every) return;
+	g_ui.everyone_asked  = Clock::now();
+	model.everyone_busy  = true;
+	Queue({{"op", "everyone"}, {"more", more}});
+}
+
+// "5 online · 2 in NHL 27 · 40 players": the game's players on CrossCreaseNet.
+std::string EveryoneSummary(const Model& model) {
+	std::string text = std::to_string(model.everyone_online_total) + " online";
+	if (!g_host.game.empty()) text += " \xC2\xB7 " + std::to_string(model.everyone_in_game) + " in " + GameLabel(g_host.game);
+	text += " \xC2\xB7 " + std::to_string(model.everyone_registered) + (model.everyone_registered == 1 ? " player" : " players");
+	return text;
+}
+
+// "NHL 27 players · 5 online · 40 players": opens the player list (Add friends).
+void PlayersRow(Model& model, float width) {
+	AskEveryone(model, EVERYONE_COUNT);
+	ImGui::PushID("everyone-row");
+	auto*        draw   = ImGui::GetWindowDrawList();
+	const ImVec2 start  = ImGui::GetCursorScreenPos();
+	const float  height = S(40);
+	if (ImGui::InvisibleButton("row", {width, height})) {
+		g_ui.view        = View::Add;
+		g_ui.query[0]    = '\0';
+		g_ui.focus_input = false;
+		g_ui.everyone_asked = {};
+	}
+	const bool hovered = ImGui::IsItemHovered() || ImGui::IsItemFocused();
+	draw->AddRectFilled(start, {start.x + width, start.y + height}, hovered ? COL_HOVER : COL_SURFACE, S(8));
+	const std::string title = (g_host.game.empty() ? std::string("CrossCreaseNet") : GameLabel(g_host.game)) + " players";
+	const float       text_w = width - S(36);
+	Text(draw, S(14.5f), {start.x + S(12), start.y + S(5)}, COL_TEXT, Fit(S(14.5f), title, text_w));
+	const std::string sub = model.everyone_registered >= 0 ? EveryoneSummary(model) : "Find players and add them as friends";
+	Text(draw, S(12), {start.x + S(12), start.y + S(22)}, COL_MUTED, Fit(S(12), sub, text_w));
+	// A chevron, drawn (no font glyph needed).
+	const float cx = start.x + width - S(16), cy = start.y + height / 2;
+	draw->AddLine({cx - S(3), cy - S(5)}, {cx + S(2), cy}, COL_MUTED, S(1.5f));
+	draw->AddLine({cx + S(2), cy}, {cx - S(3), cy + S(5)}, COL_MUTED, S(1.5f));
+	ImGui::PopID();
+	ImGui::Dummy({0, S(6)});
+}
+
 void DrawList(Model& model, float width) {
 	if (model.not_linked) DrawJoinCard(model, width);
+	if (!model.not_linked) PlayersRow(model, width);
 	DrawChallengeCard(model, width);
 	if (!model.room_id.empty()) {
 		ImGui::PushID("room");
@@ -1496,7 +1641,7 @@ void DrawList(Model& model, float width) {
 		ImGui::Dummy({0, S(10)});
 		ImGui::PushStyleColor(ImGuiCol_Text, Vec(COL_MUTED));
 		ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + width);
-		ImGui::TextUnformatted("No friends yet. Use + to find players by their CrossCrease name or game name.");
+		ImGui::TextUnformatted("No friends yet. Open the player list above, or use + to search by name.");
 		ImGui::PopTextWrapPos();
 		ImGui::PopStyleColor();
 		return;
@@ -1640,6 +1785,102 @@ void DrawChat(Model& model, float width, float height) {
 	}
 }
 
+// Add / Accept / Cancel for a player who is not a friend yet; true when a request went out.
+bool RelationButton(const std::string& id, const std::string& relation, float button_w) {
+	if (relation == "sent") {
+		if (Button("Cancel", false, false, button_w)) {
+			Queue({{"op", "cancel_request"}, {"peer", id}});
+			return true;
+		}
+	} else if (Button(relation == "received" ? "Accept" : "Add", true, false, button_w)) {
+		Queue({{"op", "request"}, {"peer", id}});
+		return true;
+	}
+	return false;
+}
+
+// One player in the list: status dot, name, where they are (or their name in this game), and Add.
+void ListedRow(Model& model, const Listed& p, float width) {
+	ImGui::PushID(p.id.c_str());
+	auto*        draw     = ImGui::GetWindowDrawList();
+	const ImVec2 start    = ImGui::GetCursorScreenPos();
+	const float  height   = S(40);
+	const float  button_w = S(70), button_h = ImGui::GetFrameHeight();
+	const bool   online   = !p.status.empty();
+	const ImVec2 dot {start.x + S(14), start.y + height / 2};
+	if (online) {
+		draw->AddCircleFilled(dot, S(4.5f), StatusColour(p.status));
+	} else {
+		draw->AddCircle(dot, S(4), COL_MUTED, 0, S(1.3f));
+	}
+	const float text_x = start.x + S(28);
+	const float name_w = width - S(28) - button_w - S(10);
+	Text(draw, S(14.5f), {text_x, start.y + S(5)}, online ? COL_TEXT : COL_MUTED, Fit(S(14.5f), p.name, name_w));
+	std::string sub;
+	if (online) {
+		Friend f;
+		f.name = p.name, f.status = p.status, f.mode = p.mode, f.game = p.game, f.game_name = p.game_name, f.where = p.where;
+		sub = StatusText(f);
+	} else if (!p.name_here.empty() && p.name_here != p.name) {
+		sub = GameLabel(g_host.game) + " as " + p.name_here;
+	} else {
+		sub = "Offline";
+	}
+	Text(draw, S(12), {text_x, start.y + S(22)}, COL_MUTED, Fit(S(12), sub, name_w));
+	ImGui::SetCursorScreenPos({start.x + width - button_w - S(4), start.y + (height - button_h) / 2});
+	if (RelationButton(p.id, p.relation, button_w)) AskEveryone(model, {}, false);
+	ImGui::SetCursorScreenPos({start.x, start.y + height});
+	ImGui::Dummy({width, 0});
+	ImGui::PopID();
+}
+
+// Every player of this game on CrossCreaseNet: who is online now, then everyone else by name.
+void DrawEveryone(Model& model, float width) {
+	AskEveryone(model, EVERYONE_OPEN);
+	auto muted = [&](const char* text) {
+		ImGui::PushStyleColor(ImGuiCol_Text, Vec(COL_MUTED));
+		ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + width);
+		ImGui::TextUnformatted(text);
+		ImGui::PopTextWrapPos();
+		ImGui::PopStyleColor();
+	};
+	const std::string title = (g_host.game.empty() ? std::string("CrossCreaseNet") : GameLabel(g_host.game)) + " players";
+	SectionLabel(title.c_str());
+	if (model.everyone_no_id) {
+		muted("Sign in to your CrossCrease ID on this PC (the person button in the friends list) to see every player.");
+		return;
+	}
+	if (model.everyone_registered < 0) {
+		muted(model.everyone_error.empty() ? "Loading players..." : model.everyone_error.c_str());
+		return;
+	}
+	ImGui::TextUnformatted(EveryoneSummary(model).c_str());
+	if (!model.everyone_error.empty()) muted(model.everyone_error.c_str());
+	ImGui::Dummy({0, S(4)});
+	ImGui::BeginChild("everyone", {width, ImGui::GetContentRegionAvail().y}, ImGuiChildFlags_None, ImGuiWindowFlags_None);
+	const float inner = ImGui::GetContentRegionAvail().x;
+	if (!model.everyone_online.empty()) {
+		SectionLabel(("Online now \xC2\xB7 " + std::to_string(model.everyone_online.size())).c_str());
+		for (const auto& p: model.everyone_online) ListedRow(model, p, inner);
+	}
+	if (!model.everyone.empty()) {
+		ImGui::Dummy({0, S(4)});
+		SectionLabel("All players");
+		for (const auto& p: model.everyone) ListedRow(model, p, inner);
+		if (model.everyone.size() < static_cast<size_t>(model.everyone_total)) {
+			ImGui::Dummy({0, S(4)});
+			if (Button(model.everyone_busy ? "Loading..." : "Show more", false, false, inner) && !model.everyone_busy) {
+				AskEveryone(model, {}, true);
+			}
+		}
+	}
+	if (model.everyone_online.empty() && model.everyone.empty()) {
+		muted("Everyone here is already your friend. Ask your mates to join CrossCreaseNet (F3 in the game).");
+	}
+	ImGui::Dummy({0, S(6)});
+	ImGui::EndChild();
+}
+
 void DrawAdd(Model& model, float width) {
 	if (IconButton("back", Icon::Back)) {
 		Back(model);
@@ -1655,7 +1896,7 @@ void DrawAdd(Model& model, float width) {
 		g_ui.focus_input = false;
 	}
 	ImGui::PushStyleColor(ImGuiCol_FrameBg, Vec(COL_SURFACE));
-	if (ImGui::InputTextWithHint("##query", "Search CrossCrease or game name", g_ui.query, sizeof(g_ui.query))) {
+	if (ImGui::InputTextWithHint("##query", "Search by CrossCrease or game name", g_ui.query, sizeof(g_ui.query))) {
 		g_ui.query_changed = Clock::now();
 	}
 	ImGui::PopStyleColor();
@@ -1683,18 +1924,32 @@ void DrawAdd(Model& model, float width) {
 				ImGui::BeginDisabled();
 				Button("Friend", false, true, button_w);
 				ImGui::EndDisabled();
-			} else if (p.relation == "sent") {
-				if (Button("Cancel", false, false, button_w)) {
-					Queue({{"op", "cancel_request"}, {"peer", p.id}});
-					g_ui.query_sent.clear(); // search again: the result shows the new relation
-				}
-			} else if (Button(p.relation == "received" ? "Accept" : "Add", true, false, button_w)) {
-				Queue({{"op", "request"}, {"peer", p.id}});
-				g_ui.query_sent.clear();
+			} else if (RelationButton(p.id, p.relation, button_w)) {
+				g_ui.query_sent.clear(); // search again: the result shows the new relation
 			}
 			ImGui::PopID();
 		}
 		ImGui::PopID();
+	}
+	if (query.empty()) {
+		// No search: every player of this game, with the sent requests above them.
+		if (!model.outgoing.empty()) {
+			SectionLabel("Sent requests");
+			ImGui::PushID("sent");
+			for (const auto& p: model.outgoing) {
+				ImGui::PushID(p.id.c_str());
+				ImGui::AlignTextToFramePadding();
+				const float button_w = S(70);
+				ImGui::TextColored(Vec(COL_MUTED), "%s", Fit(ImGui::GetFontSize(), p.name, width - button_w - S(8)).c_str());
+				ImGui::SameLine(width - button_w);
+				if (Button("Cancel", false, false, button_w)) Queue({{"op", "cancel_request"}, {"peer", p.id}});
+				ImGui::PopID();
+			}
+			ImGui::PopID();
+			ImGui::Dummy({0, S(6)});
+		}
+		DrawEveryone(model, width);
+		return;
 	}
 	if (!model.outgoing.empty()) {
 		ImGui::Dummy({0, S(6)});

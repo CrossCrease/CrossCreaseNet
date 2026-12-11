@@ -91,6 +91,19 @@ secret) and sends `link` with it to the game server, which links the signed-in g
 the ID file already holds an ID (created in the launcher or another game), the panel links on its
 own, without asking anything.
 
+## Players of the game
+
+On top of the friends list, **NHL 27 players** (the game's name from `Host::game`) shows how many
+of that game's CrossCreaseNet players are online now, how many are in the game, and how many there
+are; it opens the player list under **Add friends** (with an empty search). The list shows who is
+online now (in this game, another CrossCrease game or the CrossCrease launcher, with their name and
+where they are), then every other player of the game by name, 50 at a time (**Show more**), each
+with **Add** (or **Accept** / **Cancel** for a request either way). Friends and blocked players are
+left out. The panel asks the ID service directly (`players` with `game`, signed with the ID file;
+every 10 seconds while the list is open, every 30 seconds for the count while the panel is open),
+so game servers need nothing new; Add still goes through the game server (`request`). Without an
+ID file on this PC the list asks the player to sign in under Your ID.
+
 ### The ID file
 
 One file per user, shared by the CrossCrease launcher and every game:
