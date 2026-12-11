@@ -4,6 +4,8 @@ Changes to the CrossCrease friends panel. Semantic versioning; the version is in
 
 ## Unreleased
 
+- Sign-in buttons redesigned: Join CrossCreaseNet and Sign in carry the CrossCrease CC mark, the Discord buttons
+  Discord's logo on blurple; drawn as vectors (sharp at every scale), all the same height.
 - The CrossCrease ID service address is now `https://net.crosscrease.com/v1` (was `id.crosscrease.com`, never live).
 - Join with Discord / Sign in with Discord (browser), with a name choice for new players; Connect and Disconnect
   Discord under Your ID. A 503 from the game server (ID service briefly away) is asked again after 6 s, not 60 s.

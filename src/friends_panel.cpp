@@ -1749,14 +1749,78 @@ void Warning(const std::string& text, float width) {
 
 constexpr ImU32 COL_DISCORD = IM_COL32(88, 101, 242, 255); // Discord's blurple
 
-bool DiscordButton(const char* label, float width) {
-	ImGui::PushStyleColor(ImGuiCol_Button, Vec(COL_DISCORD));
-	ImGui::PushStyleColor(ImGuiCol_ButtonHovered, Vec(IM_COL32(110, 122, 246, 255)));
-	ImGui::PushStyleColor(ImGuiCol_ButtonActive, Vec(IM_COL32(71, 82, 196, 255)));
-	ImGui::PushStyleColor(ImGuiCol_Text, Vec(IM_COL32(255, 255, 255, 255)));
-	const bool pressed = ImGui::Button(label, {width, ImGui::GetFrameHeight() + S(4)});
-	ImGui::PopStyleColor(4);
+// Sign-in button marks, drawn as vectors so they stay sharp at every scale. The Discord mark is Discord's
+// own logo (unchanged, from its brand kit); the CC mark is traced from the CrossCrease logo
+// (launcher assets/crosscrease-cc-logo.png): white letters with a dark outline.
+// Discord mark, viewBox 0 0 127.14 96.36
+constexpr ImVec2 DISCORD_BODY[] = {{111.44f, 13.88f}, {114.82f, 19.82f}, {117.81f, 25.90f}, {120.40f, 32.14f}, {122.60f, 38.52f}, {124.37f, 45.06f}, {125.72f, 51.75f}, {126.63f, 58.61f}, {127.08f, 65.64f}, {127.08f, 72.84f}, {126.60f, 80.22f}, {116.51f, 86.82f}, {105.73f, 92.22f}, {94.41f, 96.36f}, {90.73f, 90.96f}, {87.52f, 85.26f}, {93.07f, 82.90f}, {98.39f, 80.07f}, {97.49f, 79.44f}, {96.61f, 78.77f}, {95.73f, 78.07f}, {83.27f, 82.64f}, {70.21f, 84.96f}, {56.93f, 84.96f}, {43.87f, 82.64f}, {31.41f, 78.07f}, {30.54f, 78.74f}, {29.65f, 79.40f}, {28.75f, 80.07f}, {34.06f, 82.90f}, {39.60f, 85.25f}, {36.39f, 90.95f}, {32.71f, 96.36f}, {21.39f, 92.21f}, {10.62f, 86.81f}, {0.54f, 80.21f}, {0.10f, 73.76f}, {0.01f, 67.30f}, {0.31f, 60.81f}, {1.02f, 54.31f}, {2.16f, 47.78f}, {3.75f, 41.23f}, {5.82f, 34.65f}, {8.40f, 28.05f}, {11.50f, 21.43f}, {15.16f, 14.77f}, {19.39f, 8.09f}, {32.25f, 3.19f}, {45.64f, 0.00f}, {47.41f, 3.37f}, {49.00f, 6.83f}, {63.56f, 5.74f}, {78.11f, 6.83f}, {79.70f, 3.37f}, {81.47f, 0.00f}, {94.85f, 3.18f}, {107.70f, 8.07f}};
+constexpr ImVec2 DISCORD_EYE_L[] = {{45.51f, 65.24f}, {48.23f, 63.96f}, {50.52f, 61.97f}, {52.30f, 59.40f}, {53.45f, 56.37f}, {53.89f, 53.00f}, {53.53f, 49.63f}, {52.40f, 46.59f}, {50.61f, 44.00f}, {48.28f, 42.01f}, {45.52f, 40.72f}, {42.43f, 40.26f}, {39.35f, 40.72f}, {36.61f, 42.01f}, {34.30f, 44.00f}, {32.53f, 46.59f}, {31.40f, 49.63f}, {31.00f, 53.00f}, {31.41f, 56.37f}, {32.58f, 59.40f}, {34.37f, 61.97f}, {36.69f, 63.96f}, {39.42f, 65.24f}, {42.45f, 65.69f}};
+constexpr ImVec2 DISCORD_EYE_R[] = {{87.75f, 65.24f}, {90.47f, 63.96f}, {92.76f, 61.97f}, {94.53f, 59.40f}, {95.68f, 56.37f}, {96.12f, 53.00f}, {95.76f, 49.63f}, {94.64f, 46.59f}, {92.86f, 44.00f}, {90.54f, 42.01f}, {87.78f, 40.72f}, {84.69f, 40.26f}, {81.61f, 40.72f}, {78.86f, 42.01f}, {76.56f, 44.00f}, {74.78f, 46.59f}, {73.65f, 49.63f}, {73.25f, 53.00f}, {73.66f, 56.37f}, {74.82f, 59.40f}, {76.61f, 61.97f}, {78.93f, 63.96f}, {81.66f, 65.24f}, {84.69f, 65.69f}};
+// CC mark 514.88 x 282.00
+constexpr ImVec2 CC_OUTLINE_1[] = {{106.20f, 0.00f}, {336.81f, 0.00f}, {262.20f, 88.00f}, {146.37f, 88.00f}, {119.20f, 152.00f}, {261.28f, 152.00f}, {191.28f, 250.00f}, {39.63f, 250.00f}, {0.00f, 194.22f}, {51.43f, 51.12f}};
+constexpr ImVec2 CC_LETTER_1[] = {{114.47f, 21.00f}, {291.47f, 21.00f}, {252.47f, 67.00f}, {132.47f, 67.00f}, {87.47f, 173.00f}, {220.47f, 173.00f}, {180.47f, 229.00f}, {50.47f, 229.00f}, {23.47f, 191.00f}, {69.47f, 63.00f}};
+constexpr ImVec2 CC_OUTLINE_2[] = {{287.91f, 40.00f}, {514.88f, 40.00f}, {443.63f, 130.00f}, {327.64f, 130.00f}, {302.60f, 192.00f}, {472.31f, 192.00f}, {397.31f, 282.00f}, {220.15f, 282.00f}, {183.05f, 225.61f}, {232.46f, 94.25f}};
+constexpr ImVec2 CC_LETTER_2[] = {{296.47f, 61.00f}, {471.47f, 61.00f}, {433.47f, 109.00f}, {313.47f, 109.00f}, {271.47f, 213.00f}, {427.47f, 213.00f}, {387.47f, 261.00f}, {231.47f, 261.00f}, {206.47f, 223.00f}, {250.47f, 106.00f}};
+constexpr float DISCORD_W = 127.14f, DISCORD_H = 96.36f;
+constexpr float CC_W = 514.88f, CC_H = 282.0f;
+
+template <size_t N>
+void FillShape(ImDrawList* draw, const ImVec2 (&shape)[N], ImVec2 origin, float scale, ImU32 colour) {
+	std::array<ImVec2, N> points;
+	for (size_t i = 0; i < N; ++i) points[i] = {origin.x + shape[i].x * scale, origin.y + shape[i].y * scale};
+	draw->AddConcavePolyFilled(points.data(), static_cast<int>(N), colour);
+}
+
+enum class Brand { CrossCrease, Discord };
+
+// A sign-in button: the brand's mark left of the label, centred together as a group. CrossCrease: crease
+// blue with the CC mark; Discord: blurple with the white Discord mark (clear space kept around it).
+// Every sign-in button has the same height, so Join CrossCreaseNet and Join with Discord match.
+bool BrandButton(const char* label, Brand brand, float width) {
+	const bool   discord = brand == Brand::Discord;
+	const ImU32  fill    = discord ? COL_DISCORD : COL_CREASE;
+	const ImU32  hover   = discord ? IM_COL32(110, 122, 246, 255) : Rgba(170, 210, 248);
+	const ImU32  active  = discord ? IM_COL32(71, 82, 196, 255) : Rgba(120, 175, 230);
+	const ImU32  text    = discord ? IM_COL32(255, 255, 255, 255) : COL_DARK;
+	const float  height  = std::round(ImGui::GetFrameHeight() + S(6));
+	ImGui::PushStyleColor(ImGuiCol_Button, Vec(fill));
+	ImGui::PushStyleColor(ImGuiCol_ButtonHovered, Vec(hover));
+	ImGui::PushStyleColor(ImGuiCol_ButtonActive, Vec(active));
+	const ImVec2 min     = ImGui::GetCursorScreenPos();
+	const bool   pressed = ImGui::Button((std::string("##") + label).c_str(), {width, height});
+	ImGui::PopStyleColor(3);
+	const ImVec2 max = ImGui::GetItemRectMax();
+	const ImU32  bg  = ImGui::IsItemActive() ? active : ImGui::IsItemHovered() ? hover : fill;
+
+	ImDrawList*  draw      = ImGui::GetWindowDrawList();
+	const float  font_size = ImGui::GetFontSize();
+	const ImVec2 label_size = ImGui::CalcTextSize(label);
+	// Whole-pixel mark height, a little over the text height.
+	const float  icon_h = std::round(font_size * (discord ? 1.2f : 1.1f));
+	const float  scale  = icon_h / (discord ? DISCORD_H : CC_H);
+	const float  icon_w = std::round((discord ? DISCORD_W : CC_W) * scale);
+	const float  gap    = std::round(S(discord ? 9 : 8));
+	const float  group  = icon_w + gap + label_size.x;
+	const float  x      = std::floor(min.x + (max.x - min.x - group) * 0.5f + 0.5f);
+	const float  cy     = (min.y + max.y) * 0.5f;
+	const ImVec2 icon   = {x, std::floor(cy - icon_h * 0.5f + 0.5f)};
+	if (discord) {
+		FillShape(draw, DISCORD_BODY, icon, scale, ImGui::GetColorU32(IM_COL32(255, 255, 255, 255)));
+		FillShape(draw, DISCORD_EYE_L, icon, scale, ImGui::GetColorU32(bg));
+		FillShape(draw, DISCORD_EYE_R, icon, scale, ImGui::GetColorU32(bg));
+	} else {
+		FillShape(draw, CC_OUTLINE_1, icon, scale, ImGui::GetColorU32(COL_DARK));
+		FillShape(draw, CC_LETTER_1, icon, scale, ImGui::GetColorU32(IM_COL32(255, 255, 255, 255)));
+		FillShape(draw, CC_OUTLINE_2, icon, scale, ImGui::GetColorU32(COL_DARK));
+		FillShape(draw, CC_LETTER_2, icon, scale, ImGui::GetColorU32(IM_COL32(255, 255, 255, 255)));
+	}
+	draw->AddText(ImGui::GetFont(), font_size, {x + icon_w + gap, std::floor(cy - label_size.y * 0.5f + 0.5f)},
+	              ImGui::GetColorU32(text), label);
 	return pressed;
+}
+
+bool DiscordButton(const char* label, float width) {
+	return BrandButton(label, Brand::Discord, width);
 }
 
 void CancelDiscord(Model& model) {
@@ -1812,7 +1876,7 @@ void DrawJoin(Model& model, float width) {
 		bool submit = Field("##idname", "CrossCrease name", g_ui.id_name, sizeof(g_ui.id_name), width, false, true);
 		ImGui::Dummy({0, S(4)});
 		if (model.joining) ImGui::BeginDisabled();
-		submit |= Button(model.joining ? "Joining..." : "Join CrossCreaseNet", true, false, width);
+		submit |= BrandButton(model.joining ? "Joining..." : "Join CrossCreaseNet", Brand::CrossCrease, width);
 		if (model.joining) ImGui::EndDisabled();
 		if (submit && !model.joining) {
 			if (g_ui.id_name[0] == '\0') {
@@ -1861,7 +1925,7 @@ void DrawJoin(Model& model, float width) {
 	}
 	ImGui::Dummy({0, S(4)});
 	if (model.joining) ImGui::BeginDisabled();
-	submit |= Button(action, true, false, width);
+	submit |= BrandButton(action, Brand::CrossCrease, width);
 	if (model.joining) ImGui::EndDisabled();
 	if (submit && !model.joining) {
 		const std::string name = g_ui.id_name;
@@ -1952,7 +2016,7 @@ void DrawAccount(Model& model, float width) {
 		Muted("This game is linked to your ID, but this PC is not signed in to it. Sign in with a code "
 		      "from a PC that is, to make codes or set a password here.", width, 13);
 		ImGui::Dummy({0, S(4)});
-		if (Button("Sign in on this PC", true, false, width)) OpenJoin(model, JoinMode::Code);
+		if (BrandButton("Sign in on this PC", Brand::CrossCrease, width)) OpenJoin(model, JoinMode::Code);
 		return;
 	}
 	if (!model.has_password && model.self_discord.empty()) {
