@@ -4,6 +4,8 @@ Changes to the CrossCrease friends panel. Semantic versioning; the version is in
 
 ## Unreleased
 
+- CrossCreaseNet: the name hint says a CrossCrease name starts with a letter (the service already required it).
+
 - Sign-in buttons redesigned: Join CrossCreaseNet and Sign in carry the CrossCrease CC mark, the Discord buttons
   Discord's logo on blurple; drawn as vectors (sharp at every scale), all the same height.
 - The CrossCrease ID service address is now `https://net.crosscrease.com/v1` (was `id.crosscrease.com`, never live).

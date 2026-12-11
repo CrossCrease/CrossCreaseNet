@@ -1963,7 +1963,7 @@ void DrawJoin(Model& model, float width) {
 	ImGui::Dummy({0, S(4)});
 	Warning(model.join_error, width);
 	if (create) {
-		Muted("3 to 16 letters, numbers, - or _. No password needed: this PC keeps your ID, and every "
+		Muted("3 to 16 letters, numbers, - or _, starting with a letter. No password needed: this PC keeps your ID, and every "
 		      "CrossCrease game and the launcher on it use it. To play on another PC, make a sign-in code "
 		      "under Your ID (the person icon at the top), or add a password there.", width);
 	} else if (g_ui.join_mode == JoinMode::Code) {
