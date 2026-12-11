@@ -146,6 +146,12 @@ struct Model {
 	bool                   joining = false; // a create / sign-in request is on its way
 	bool                   linking = false; // linking this game to the ID in the ID file
 	std::string            join_error;
+	// Your ID (View::Account)
+	bool                   has_password = true; // false: a one-click ID with no password yet
+	std::string            signin_code;          // the last code made for another PC
+	Clock::time_point      signin_code_until;
+	bool                   account_busy = false;
+	std::string            account_error, account_done;
 };
 
 std::mutex              g_mutex;
@@ -325,6 +331,10 @@ void ApplyState(Model& model, Seen& seen, const Json& body, const std::string& a
 	model.self_status = Str(body.value("self", Json::object()), "status");
 	model.self_game    = Str(body.value("self", Json::object()), "game");
 	model.self_version = Str(body.value("self", Json::object()), "version");
+	{
+		const Json self    = body.value("self", Json::object());
+		model.has_password = !self.contains("hasPassword") || !self["hasPassword"].is_boolean() || self["hasPassword"].get<bool>();
+	}
 
 	std::vector<Friend> friends;
 	for (const auto& item: body.value("friends", Json::array())) {
@@ -573,11 +583,15 @@ void Wipe(std::string& text) {
 }
 
 void JoinOrSignIn(Json& action) {
-	const bool  create = action.value("op", "") == "id_register";
-	std::string body   = Json {{"op", create ? "register" : "signin"},
-	                           {"name", action.value("name", "")},
-	                           {"password", action.value("password", "")}}
-	                       .dump();
+	const std::string op     = action.value("op", "");
+	const bool        create = op == "id_register";
+	// Join: a name only (this PC holds the ID). Sign in: a code from a signed-in PC, or name and password.
+	std::string body = create                    ? Json {{"op", "register"}, {"name", action.value("name", "")}}.dump()
+	                   : op == "id_signin_code" ? Json {{"op", "signin_code"}, {"code", action.value("code", "")}}.dump()
+	                                            : Json {{"op", "signin"},
+	                                                    {"name", action.value("name", "")},
+	                                                    {"password", action.value("password", "")}}
+	                                                  .dump();
 	if (action.contains("password") && action["password"].is_string()) Wipe(action["password"].get_ref<std::string&>());
 	const Reply reply = IdService(body);
 	Wipe(body);
@@ -603,6 +617,51 @@ void JoinOrSignIn(Json& action) {
 	Touch();
 }
 
+// Your ID: a sign-in code for another PC (id_make_code), or adding / changing the password
+// (id_password). Both are signed with this PC's secret from the ID file, straight to the ID service.
+void AccountAction(Json& action) {
+	const std::string op      = action.value("op", "");
+	const auto        account = IdAccount::Load();
+	Reply             reply;
+	if (account) {
+		Json data = op == "id_make_code" ? Json {{"op", "make_code"}}
+		                                 : Json {{"op", "password"}, {"old", action.value("old", "")}, {"new", action.value("new", "")}};
+		std::string body = IdAccount::SignedRequest(*account, data);
+		for (const char* field: {"old", "new"}) {
+			if (data.contains(field)) Wipe(data[field].get_ref<std::string&>());
+			if (action.contains(field) && action[field].is_string()) Wipe(action[field].get_ref<std::string&>());
+		}
+		reply = IdService(body);
+		Wipe(body);
+	}
+	std::string error, done;
+	if (!account) {
+		error = "This PC is not signed in to your CrossCrease ID. Sign in here with a code from a PC that is.";
+	} else if (reply.status == 200 && op == "id_make_code") {
+		std::lock_guard lock(g_mutex);
+		g_model.signin_code       = Str(reply.body, "code");
+		g_model.signin_code_until = Clock::now() + std::chrono::minutes(10);
+	} else if (reply.status == 200) {
+		IdAccount::Account updated = *account;
+		updated.secret             = Str(reply.body, "secret"); // the other PCs were signed out
+		if (!IdAccount::Save(updated)) error = "The password is saved, but this PC could not keep its sign-in.";
+		done = "Password saved. Your other PCs were signed out.";
+		std::lock_guard lock(g_mutex);
+		g_model.has_password = true;
+	} else if (reply.status == 401 && Bool(reply.body, "signedOut")) {
+		IdAccount::Remove();
+		error = "This PC was signed out of your CrossCrease ID. Sign in again.";
+	} else {
+		error = reply.status == 0 ? "CrossCreaseNet cannot be reached. Check your internet connection." : Str(reply.body, "error");
+		if (error.empty()) error = "That did not work (" + std::to_string(reply.status) + ").";
+	}
+	std::lock_guard lock(g_mutex);
+	g_model.account_busy  = false;
+	g_model.account_error = error;
+	g_model.account_done  = done;
+	Touch();
+}
+
 void Worker() {
 	Seen seen;
 	auto wait = std::chrono::milliseconds(0);
@@ -619,9 +678,15 @@ void Worker() {
 				g_actions.pop_front();
 			}
 		}
-		if (!action.is_null() && (action.value("op", "") == "id_register" || action.value("op", "") == "id_signin")) {
+		const std::string local_op = action.is_null() ? std::string() : action.value("op", "");
+		if (local_op == "id_register" || local_op == "id_signin" || local_op == "id_signin_code") {
 			JoinOrSignIn(action);
 			action = Json(); // drop the password copy
+			continue;
+		}
+		if (local_op == "id_make_code" || local_op == "id_password") {
+			AccountAction(action);
+			action = Json();
 			continue;
 		}
 		if (!action.is_null()) {
@@ -802,7 +867,8 @@ void ApplyCapture(SDL_Window* window) {
 
 // --- Overlay (render thread) -------------------------------------------------------------------
 
-enum class View { List, Chat, Add, Join };
+enum class View { List, Chat, Add, Join, Account };
+enum class JoinMode { Create, Code, Password };
 
 struct Ui {
 	View              view = View::List;
@@ -820,10 +886,13 @@ struct Ui {
 	float             scale = 1.0f;
 	ImVec2            mode_anchor;
 	// Join CrossCreaseNet
-	bool              join_create = true; // Create ID (true) or Sign in
+	JoinMode          join_mode = JoinMode::Create;
 	char              id_name[24] {};
+	char              code[16] {};
+	char              old_password[129 * 4] {};
 	char              password[129 * 4] {}; // 128 characters of any script (UTF-8)
 	char              password2[129 * 4] {};
+	bool              id_file = false; // this PC has the ID file (read when Your ID opens)
 };
 
 Ui g_ui;
@@ -905,7 +974,7 @@ bool Button(const char* label, bool accent = false, bool quiet = false, float wi
 	return pressed;
 }
 
-enum class Icon { Close, Back, Plus };
+enum class Icon { Close, Back, Plus, Person };
 
 // A small square text-free button with a drawn icon (crisp at every scale, no font glyph needed).
 bool IconButton(const char* id, Icon icon) {
@@ -935,6 +1004,11 @@ bool IconButton(const char* id, Icon icon) {
 		draw->AddLine({c.x - r, c.y}, {c.x + r, c.y}, colour, w);
 		draw->AddLine({c.x, c.y - r}, {c.x, c.y + r}, colour, w);
 		break;
+	case Icon::Person:
+		draw->AddCircle({c.x, c.y - r * 0.55f}, r * 0.6f, colour, 16, w);
+		draw->PathArcTo({c.x, c.y + r * 1.25f}, r * 1.05f, IM_PI * 1.08f, IM_PI * 1.92f, 16);
+		draw->PathStroke(colour, ImDrawFlags_None, w);
+		break;
 	}
 	return pressed;
 }
@@ -956,8 +1030,10 @@ void OpenChat(Model& model, const std::string& peer) {
 }
 
 void ClearPasswords() {
+	std::fill(std::begin(g_ui.old_password), std::end(g_ui.old_password), '\0');
 	std::fill(std::begin(g_ui.password), std::end(g_ui.password), '\0');
 	std::fill(std::begin(g_ui.password2), std::end(g_ui.password2), '\0');
+	std::fill(std::begin(g_ui.code), std::end(g_ui.code), '\0');
 }
 
 void Back(Model& model) {
@@ -965,7 +1041,10 @@ void Back(Model& model) {
 		g_open.store(false, std::memory_order_release);
 		return;
 	}
-	if (g_ui.view == View::Join) ClearPasswords();
+	if (g_ui.view == View::Join || g_ui.view == View::Account) {
+		ClearPasswords();
+		ImGui::ClearActiveID();
+	}
 	g_ui.view = View::List;
 	model.conversation.clear();
 	model.messages.clear();
@@ -1149,12 +1228,12 @@ void SectionLabel(const char* text) {
 	ImGui::PopStyleColor();
 }
 
-void OpenJoin(Model& model, bool create) {
+void OpenJoin(Model& model, JoinMode mode) {
 	g_ui.view          = View::Join;
-	g_ui.join_create   = create;
+	g_ui.join_mode     = mode;
 	g_ui.focus_input   = true;
 	model.join_error.clear();
-	if (g_ui.id_name[0] == '\0' && create && !model.self_name.empty()) {
+	if (g_ui.id_name[0] == '\0' && mode == JoinMode::Create && !model.self_name.empty()) {
 		// Suggest the name the player uses in this game.
 		std::snprintf(g_ui.id_name, sizeof(g_ui.id_name), "%s", model.self_name.substr(0, 16).c_str());
 	}
@@ -1181,9 +1260,9 @@ void DrawJoinCard(Model& model, float width) {
 	if (!linking) {
 		ImGui::SetCursorScreenPos({start.x + pad, start.y + pad + S(24) + body_h + S(10)});
 		const float half = (text_w - S(6)) / 2;
-		if (Button("Create ID", true, false, half)) OpenJoin(model, true);
+		if (Button("Join", true, false, half)) OpenJoin(model, JoinMode::Create);
 		ImGui::SameLine();
-		if (Button("Sign in", false, false, half)) OpenJoin(model, false);
+		if (Button("Sign in", false, false, half)) OpenJoin(model, JoinMode::Code);
 	}
 	ImGui::SetCursorScreenPos({start.x, start.y + height});
 	ImGui::Dummy({width, S(8)});
@@ -1464,8 +1543,34 @@ bool Field(const char* id, const char* label, char* buffer, size_t size, float w
 	return last && entered;
 }
 
-// "Join CrossCreaseNet": create a CrossCrease ID or sign this PC in. The same name and password
-// work in the CrossCrease launcher and in every CrossCrease game.
+void Muted(const std::string& text, float width, float size = 12.5f) {
+	ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + width);
+	ImGui::PushStyleColor(ImGuiCol_Text, Vec(COL_MUTED));
+	ImGui::PushFont(nullptr, Px(S(size)));
+	ImGui::TextUnformatted(text.c_str());
+	ImGui::PopFont();
+	ImGui::PopStyleColor();
+	ImGui::PopTextWrapPos();
+}
+
+void Warning(const std::string& text, float width) {
+	if (text.empty()) return;
+	ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + width);
+	ImGui::PushStyleColor(ImGuiCol_Text, Vec(COL_AMBER));
+	ImGui::TextUnformatted(text.c_str());
+	ImGui::PopStyleColor();
+	ImGui::PopTextWrapPos();
+	ImGui::Dummy({0, S(2)});
+}
+
+void Heading(const char* text) {
+	ImGui::PushFont(g_font_strong, Px(S(14)));
+	ImGui::TextUnformatted(text);
+	ImGui::PopFont();
+}
+
+// "Join CrossCreaseNet". Join: a name, one click, no password (this PC holds the ID). Sign in: a
+// one-time code made on a PC that is signed in, or name and password once the ID has one.
 void DrawJoin(Model& model, float width) {
 	if (IconButton("back", Icon::Back)) {
 		Back(model);
@@ -1478,22 +1583,20 @@ void DrawJoin(Model& model, float width) {
 	ImGui::PopFont();
 	ImGui::Dummy({0, S(4)});
 	if (!CanReachIdService()) {
-		ImGui::PushStyleColor(ImGuiCol_Text, Vec(COL_MUTED));
-		ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + width);
-		ImGui::TextUnformatted("Create your CrossCrease ID or sign in with the CrossCrease launcher, then start the game again.");
-		ImGui::PopTextWrapPos();
-		ImGui::PopStyleColor();
+		Muted("Join or sign in with the CrossCrease launcher, then start the game again.", width, 14);
 		return;
 	}
-	// Create ID | Sign in
-	const float half = (width - S(6)) / 2;
-	if (Button("Create ID", g_ui.join_create, !g_ui.join_create, half) && !g_ui.join_create) {
-		g_ui.join_create = true;
+	const bool create = g_ui.join_mode == JoinMode::Create;
+	const float half  = (width - S(6)) / 2;
+	if (Button("Join", create, !create, half) && !create) {
+		g_ui.join_mode   = JoinMode::Create;
+		g_ui.focus_input = true;
 		model.join_error.clear();
 	}
 	ImGui::SameLine();
-	if (Button("Sign in", !g_ui.join_create, g_ui.join_create, half) && g_ui.join_create) {
-		g_ui.join_create = false;
+	if (Button("Sign in", !create, create, half) && create) {
+		g_ui.join_mode   = JoinMode::Code;
+		g_ui.focus_input = true;
 		model.join_error.clear();
 	}
 	ImGui::Dummy({0, S(6)});
@@ -1501,58 +1604,170 @@ void DrawJoin(Model& model, float width) {
 		ImGui::SetKeyboardFocusHere();
 		g_ui.focus_input = false;
 	}
-	bool submit = Field("##idname", "CrossCrease name", g_ui.id_name, sizeof(g_ui.id_name), width, false, false);
-	submit |= Field("##password", "Password", g_ui.password, sizeof(g_ui.password), width, true, !g_ui.join_create);
-	if (g_ui.join_create) {
-		submit |= Field("##password2", "Repeat password", g_ui.password2, sizeof(g_ui.password2), width, true, true);
+	bool        submit = false;
+	const char* action = "";
+	if (create) {
+		submit = Field("##idname", "CrossCrease name", g_ui.id_name, sizeof(g_ui.id_name), width, false, true);
+		action = model.joining ? "Joining..." : "Join CrossCreaseNet";
+	} else if (g_ui.join_mode == JoinMode::Code) {
+		submit = Field("##code", "Sign-in code", g_ui.code, sizeof(g_ui.code), width, false, true);
+		action = model.joining ? "Signing in..." : "Sign in";
+	} else {
+		submit = Field("##idname", "CrossCrease name", g_ui.id_name, sizeof(g_ui.id_name), width, false, false);
+		submit |= Field("##password", "Password", g_ui.password, sizeof(g_ui.password), width, true, true);
+		action = model.joining ? "Signing in..." : "Sign in";
 	}
 	ImGui::Dummy({0, S(4)});
-	const char* action = g_ui.join_create ? (model.joining ? "Creating..." : "Create my CrossCrease ID")
-	                                      : (model.joining ? "Signing in..." : "Sign in");
 	if (model.joining) ImGui::BeginDisabled();
 	submit |= Button(action, true, false, width);
 	if (model.joining) ImGui::EndDisabled();
 	if (submit && !model.joining) {
 		const std::string name = g_ui.id_name;
+		const std::string code = g_ui.code;
 		std::string       password = g_ui.password;
-		if (name.empty() || password.empty()) {
+		Json              request;
+		if (create) {
+			if (name.empty()) model.join_error = "Choose your CrossCrease name.";
+			else request = {{"op", "id_register"}, {"name", name}};
+		} else if (g_ui.join_mode == JoinMode::Code) {
+			if (code.empty()) model.join_error = "Enter the sign-in code from your other PC.";
+			else request = {{"op", "id_signin_code"}, {"code", code}};
+		} else if (name.empty() || password.empty()) {
 			model.join_error = "Enter your CrossCrease name and password.";
-		} else if (g_ui.join_create && password != g_ui.password2) {
-			model.join_error = "The two passwords are different.";
-		} else if (g_ui.join_create && password.size() < 8) {
-			model.join_error = "A password has at least 8 characters.";
 		} else {
+			request = {{"op", "id_signin"}, {"name", name}, {"password", password}};
+		}
+		if (!request.is_null()) {
 			model.joining = true;
 			model.join_error.clear();
-			Queue({{"op", g_ui.join_create ? "id_register" : "id_signin"}, {"name", name}, {"password", password}});
+			Queue(std::move(request));
 			ClearPasswords();
 			ImGui::ClearActiveID(); // ImGui keeps its own copy of the text being edited
 		}
 		Wipe(password);
 	}
 	ImGui::Dummy({0, S(4)});
-	ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + width);
-	if (!model.join_error.empty()) {
-		ImGui::PushStyleColor(ImGuiCol_Text, Vec(COL_AMBER));
-		ImGui::TextUnformatted(model.join_error.c_str());
-		ImGui::PopStyleColor();
+	Warning(model.join_error, width);
+	if (create) {
+		Muted("3 to 16 letters, numbers, - or _. No password needed: this PC keeps your ID, and every "
+		      "CrossCrease game and the launcher on it use it. To play on another PC, make a sign-in code "
+		      "under Your ID (the person icon at the top), or add a password there.", width);
+	} else if (g_ui.join_mode == JoinMode::Code) {
+		Muted("On a PC that is signed in, open Your ID (the person icon at the top of the friends panel, "
+		      "in any CrossCrease game) or the CrossCrease launcher and make a sign-in code. It works once, "
+		      "for 10 minutes.", width);
 		ImGui::Dummy({0, S(2)});
+		if (Button("Use name and password instead", false, true, width)) {
+			g_ui.join_mode   = JoinMode::Password;
+			g_ui.focus_input = true;
+			model.join_error.clear();
+		}
+	} else {
+		Muted("For an ID that has a password.", width);
+		ImGui::Dummy({0, S(2)});
+		if (Button("Use a sign-in code instead", false, true, width)) {
+			g_ui.join_mode   = JoinMode::Code;
+			g_ui.focus_input = true;
+			model.join_error.clear();
+		}
 	}
-	ImGui::PushStyleColor(ImGuiCol_Text, Vec(COL_MUTED));
-	ImGui::PushFont(nullptr, Px(S(12.5f)));
-	ImGui::TextUnformatted(g_ui.join_create
-	                           ? "3 to 16 letters, numbers, - or _ for the name; at least 8 characters for the password. "
-	                             "Use the same name and password in the CrossCrease launcher and in every CrossCrease game."
-	                           : "The name and password of your CrossCrease ID, from the CrossCrease launcher or any "
-	                             "CrossCrease game.");
-	ImGui::PopFont();
-	ImGui::PopStyleColor();
-	ImGui::PopTextWrapPos();
 	// Done: back to the list, which now shows CrossCreaseNet friends.
 	if (!model.joining && !model.not_linked && model.join_error.empty()) {
 		g_ui.view = View::List;
 		ClearPasswords();
 	}
+}
+
+// Your ID: a sign-in code for another PC, and the password (add one to a one-click ID, or change it).
+void DrawAccount(Model& model, float width) {
+	if (IconButton("back", Icon::Back)) {
+		Back(model);
+		return;
+	}
+	ImGui::SameLine();
+	ImGui::AlignTextToFramePadding();
+	ImGui::PushFont(g_font_strong, Px(S(16)));
+	ImGui::TextUnformatted("Your CrossCrease ID");
+	ImGui::PopFont();
+	ImGui::Dummy({0, S(2)});
+	ImGui::PushFont(g_font_strong, Px(S(20)));
+	ImGui::TextUnformatted(model.self_name.c_str());
+	ImGui::PopFont();
+	ImGui::Dummy({0, S(4)});
+	if (!CanReachIdService()) {
+		Muted("Open the CrossCrease launcher to make a sign-in code or set a password.", width, 14);
+		return;
+	}
+	if (!g_ui.id_file) {
+		Muted("This game is linked to your ID, but this PC is not signed in to it. Sign in with a code "
+		      "from a PC that is, to make codes or set a password here.", width, 13);
+		ImGui::Dummy({0, S(4)});
+		if (Button("Sign in on this PC", true, false, width)) OpenJoin(model, JoinMode::Code);
+		return;
+	}
+	if (!model.has_password) {
+		Warning("No password yet. Your ID lives on this PC: add a password or sign in on another PC, so you "
+		        "keep it if this PC is lost.", width);
+		ImGui::Dummy({0, S(4)});
+	}
+	// Sign in on another PC
+	Heading("Sign in on another PC");
+	Muted("Make a code here, then choose Sign in on the other PC (in any CrossCrease game or the launcher). "
+	      "It works once, for 10 minutes.", width);
+	ImGui::Dummy({0, S(4)});
+	const bool code_live = !model.signin_code.empty() && Clock::now() < model.signin_code_until;
+	if (code_live) {
+		ImGui::PushFont(g_font_strong, Px(S(26)));
+		ImGui::TextUnformatted(model.signin_code.c_str());
+		ImGui::PopFont();
+		const auto left = std::chrono::duration_cast<std::chrono::seconds>(model.signin_code_until - Clock::now()).count();
+		Muted("Valid for " + std::to_string((left + 59) / 60) + (left > 60 ? " more minutes." : " more minute."), width);
+		ImGui::Dummy({0, S(2)});
+	}
+	if (model.account_busy) ImGui::BeginDisabled();
+	if (Button(code_live ? "Make a new code" : "Make a sign-in code", !code_live, false, width)) {
+		model.account_busy = true;
+		model.account_error.clear();
+		model.account_done.clear();
+		Queue({{"op", "id_make_code"}});
+	}
+	if (model.account_busy) ImGui::EndDisabled();
+	ImGui::Dummy({0, S(10)});
+	// Password
+	Heading(model.has_password ? "Change password" : "Add a password");
+	Muted(model.has_password ? "Changing it signs out your other PCs."
+	                         : "Then you can also sign in with your name and password.", width);
+	ImGui::Dummy({0, S(4)});
+	bool submit = false;
+	if (model.has_password) submit |= Field("##old", "Current password", g_ui.old_password, sizeof(g_ui.old_password), width, true, false);
+	submit |= Field("##new", "New password", g_ui.password, sizeof(g_ui.password), width, true, false);
+	submit |= Field("##new2", "Repeat new password", g_ui.password2, sizeof(g_ui.password2), width, true, true);
+	ImGui::Dummy({0, S(2)});
+	if (model.account_busy) ImGui::BeginDisabled();
+	submit |= Button(model.has_password ? "Change password" : "Add password", false, false, width);
+	if (model.account_busy) ImGui::EndDisabled();
+	if (submit && !model.account_busy) {
+		std::string old_password = g_ui.old_password, password = g_ui.password;
+		model.account_done.clear();
+		if (password != g_ui.password2) {
+			model.account_error = "The two passwords are different.";
+		} else if (password.size() < 8) {
+			model.account_error = "A password has at least 8 characters.";
+		} else if (model.has_password && old_password.empty()) {
+			model.account_error = "Enter your current password.";
+		} else {
+			model.account_busy = true;
+			model.account_error.clear();
+			Queue({{"op", "id_password"}, {"old", model.has_password ? old_password : std::string()}, {"new", password}});
+			ClearPasswords();
+			ImGui::ClearActiveID();
+		}
+		Wipe(old_password);
+		Wipe(password);
+	}
+	ImGui::Dummy({0, S(4)});
+	Warning(model.account_error, width);
+	if (!model.account_done.empty()) Muted(model.account_done, width, 13);
 }
 
 void DrawPanel(Model& model, float width, float height, float top) {
@@ -1594,10 +1809,25 @@ void DrawPanel(Model& model, float width, float height, float top) {
 			ImGui::PopFont();
 			ImGui::SameLine();
 			ImGui::TextColored(Vec(COL_MUTED), "%d online", online);
-			ImGui::SameLine(inner - S(52));
+			const bool show_id = model.reach == Reach::Ok && !model.not_linked && !model.self_id.empty();
+			ImGui::SameLine(inner - S(show_id ? 80 : 52));
+			if (show_id) {
+				const ImVec2 at = ImGui::GetCursorScreenPos();
+				if (IconButton("id", Icon::Person)) {
+					g_ui.view    = View::Account;
+					g_ui.id_file = IdAccount::Load().has_value();
+					model.account_error.clear();
+					model.account_done.clear();
+				}
+				if (ImGui::IsItemHovered()) ImGui::SetTooltip(model.has_password ? "Your CrossCrease ID" : "Your CrossCrease ID: no password yet");
+				if (!model.has_password) {
+					ImGui::GetWindowDrawList()->AddCircleFilled({at.x + S(20), at.y + S(5)}, S(3), COL_AMBER, 12);
+				}
+				ImGui::SameLine();
+			}
 			if (IconButton("add", Icon::Plus)) {
 				if (model.not_linked) {
-					OpenJoin(model, true);
+					OpenJoin(model, JoinMode::Create);
 				} else {
 					g_ui.view        = View::Add;
 					g_ui.focus_input = true;
@@ -1630,6 +1860,11 @@ void DrawPanel(Model& model, float width, float height, float top) {
 			ImGui::BeginChild("join", {inner, ImGui::GetContentRegionAvail().y - S(18)}, ImGuiChildFlags_None,
 			                  ImGuiWindowFlags_NoScrollbar);
 			DrawJoin(model, inner);
+			ImGui::EndChild();
+		} else if (g_ui.view == View::Account) {
+			ImGui::BeginChild("account", {inner, ImGui::GetContentRegionAvail().y - S(18)}, ImGuiChildFlags_None,
+			                  ImGuiWindowFlags_None);
+			DrawAccount(model, inner);
 			ImGui::EndChild();
 		} else {
 			ImGui::BeginChild("add", {inner, ImGui::GetContentRegionAvail().y - S(18)}, ImGuiChildFlags_None,
