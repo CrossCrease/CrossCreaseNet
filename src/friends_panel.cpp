@@ -152,6 +152,12 @@ struct Model {
 	Clock::time_point      signin_code_until;
 	bool                   account_busy = false;
 	std::string            account_error, account_done;
+	// Sign in with Discord (in the browser)
+	std::string            self_discord;          // the Discord name that signs in to this ID, if any
+	bool                   discord_waiting = false; // the browser is open; polling for the result
+	bool                   discord_connect = false; // adding Discord to this ID (Your ID), not signing in
+	bool                   discord_need_name = false;
+	std::string            discord_name, discord_suggested;
 };
 
 std::mutex              g_mutex;
@@ -334,6 +340,7 @@ void ApplyState(Model& model, Seen& seen, const Json& body, const std::string& a
 	{
 		const Json self    = body.value("self", Json::object());
 		model.has_password = !self.contains("hasPassword") || !self["hasPassword"].is_boolean() || self["hasPassword"].get<bool>();
+		model.self_discord = Str(self, "discord");
 	}
 
 	std::vector<Friend> friends;
@@ -664,6 +671,138 @@ void AccountAction(Json& action) {
 	Touch();
 }
 
+// --- Sign in with Discord ------------------------------------------------------------------
+// The browser does the Discord part; this PC proves it started the sign-in with a random secret
+// whose hash went to the ID service first. One sign-in at a time; a new one or Cancel ends the old.
+
+struct DiscordLogin {
+	std::string state, secret;
+	bool        connect = false;
+	uint64_t    generation = 0;
+};
+DiscordLogin          g_discord;      // guarded by g_mutex
+std::atomic<uint64_t> g_discord_generation {0};
+
+std::string FailText(const Reply& reply) {
+	if (reply.status == 0) return "CrossCreaseNet cannot be reached. Check your internet connection.";
+	const std::string error = Str(reply.body, "error");
+	return error.empty() ? "That did not work (" + std::to_string(reply.status) + ")." : error;
+}
+
+// Shows a Discord result: an ID for this PC, a name to choose, Discord connected, or a problem.
+void DiscordResult(const Reply& reply, bool connect) {
+	std::string error;
+	bool        signed_in = false;
+	if (reply.status == 200 && Bool(reply.body, "needName")) {
+		std::lock_guard lock(g_mutex);
+		g_model.discord_waiting   = false;
+		g_model.discord_need_name = true;
+		g_model.discord_name      = Str(reply.body, "discordName");
+		g_model.discord_suggested = Str(reply.body, "suggested");
+		g_model.joining           = false;
+		Touch();
+		return;
+	}
+	if (reply.status == 200 && reply.body.contains("connected")) {
+		std::lock_guard lock(g_mutex);
+		g_model.discord_waiting = false;
+		g_model.self_discord    = Str(reply.body, "connected");
+		g_model.account_done    = "Discord connected: Sign in with Discord now works on any PC.";
+		g_model.account_error.clear();
+		g_discord = {};
+		Touch();
+		return;
+	}
+	if (reply.status == 200 && !Str(reply.body, "secret").empty()) {
+		const IdAccount::Account account {Str(reply.body, "id"), Str(reply.body, "name"), Str(reply.body, "secret")};
+		if (!IdAccount::Save(account)) {
+			error = "Your CrossCrease ID could not be saved on this PC.";
+		} else {
+			Log("CrossCrease friends: signed in with Discord to CrossCrease ID " + account.name);
+			signed_in = true;
+			if (!LinkFromIdFile(true)) error = "Signed in, but this game could not be linked yet. It tries again shortly.";
+		}
+	} else {
+		error = FailText(reply);
+	}
+	std::lock_guard lock(g_mutex);
+	g_model.discord_waiting   = false;
+	g_model.discord_need_name = false;
+	g_model.joining           = false;
+	g_discord                 = {};
+	if (connect) {
+		g_model.account_error = error;
+	} else {
+		g_model.join_error = error;
+		if (signed_in && error.empty()) Notice(g_model, "Welcome to CrossCreaseNet.");
+	}
+	Touch();
+}
+
+void PollDiscord(uint64_t generation) {
+	const auto until = Clock::now() + std::chrono::minutes(10);
+	while (Clock::now() < until) {
+		std::this_thread::sleep_for(std::chrono::seconds(2));
+		DiscordLogin login;
+		{
+			std::lock_guard lock(g_mutex);
+			if (g_discord.generation != generation || g_discord.state.empty()) return; // cancelled or replaced
+			login = g_discord;
+		}
+		const Reply reply = IdService(Json {{"op", "discord_poll"}, {"state", login.state}, {"poll", login.secret}}.dump());
+		if (reply.status == 200 && Bool(reply.body, "pending")) continue;
+		if (reply.status == 0) continue; // a short network hiccup: keep waiting
+		{
+			std::lock_guard lock(g_mutex);
+			if (g_discord.generation != generation) return;
+		}
+		DiscordResult(reply, login.connect);
+		return;
+	}
+	std::lock_guard lock(g_mutex);
+	if (g_discord.generation == generation) {
+		g_discord               = {};
+		g_model.discord_waiting = false;
+		(g_model.discord_connect ? g_model.account_error : g_model.join_error) = "Discord sign-in took too long. Try again.";
+		Touch();
+	}
+}
+
+void StartDiscord(bool connect) {
+	const std::string secret = IdAccount::RandomHex(32);
+	Reply             reply;
+	if (secret.empty()) {
+		reply.status = -1;
+	} else if (connect) {
+		const auto account = IdAccount::Load();
+		if (account) {
+			reply = IdService(IdAccount::SignedRequest(*account, {{"op", "discord_connect"}, {"poll", IdAccount::Sha256Hex(secret)}}));
+		} else {
+			reply.status = -2;
+		}
+	} else {
+		reply = IdService(Json {{"op", "discord_start"}, {"poll", IdAccount::Sha256Hex(secret)}}.dump());
+	}
+	if (reply.status != 200 || Str(reply.body, "url").empty() ||
+	    !IdAccount::OpenInBrowser(Str(reply.body, "url"))) {
+		const std::string error = reply.status == -2 ? "This PC is not signed in to your CrossCrease ID."
+		                          : reply.status == 200 ? "Your web browser could not be opened."
+		                          : reply.status < 0  ? "Sign in with Discord did not start. Try again."
+		                                              : FailText(reply);
+		std::lock_guard lock(g_mutex);
+		g_model.discord_waiting = false;
+		(connect ? g_model.account_error : g_model.join_error) = error;
+		Touch();
+		return;
+	}
+	const uint64_t generation = ++g_discord_generation;
+	{
+		std::lock_guard lock(g_mutex);
+		g_discord = {Str(reply.body, "state"), secret, connect, generation};
+	}
+	std::thread(PollDiscord, generation).detach();
+}
+
 void Worker() {
 	Seen seen;
 	auto wait = std::chrono::milliseconds(0);
@@ -689,6 +828,48 @@ void Worker() {
 		if (local_op == "id_make_code" || local_op == "id_password") {
 			AccountAction(action);
 			action = Json();
+			continue;
+		}
+		if (local_op == "id_discord") {
+			StartDiscord(action.value("connect", false));
+			continue;
+		}
+		if (local_op == "id_discord_name") {
+			DiscordLogin login;
+			{
+				std::lock_guard lock(g_mutex);
+				login = g_discord;
+			}
+			Reply reply;
+			reply.status = 404;
+			reply.body   = Json {{"error", "This Discord sign-in has ended. Start again."}};
+			if (!login.state.empty()) {
+				reply = IdService(Json {{"op", "discord_poll"}, {"state", login.state}, {"poll", login.secret},
+				                        {"name", action.value("name", "")}}
+				                      .dump());
+			}
+			if (reply.status == 409 || reply.status == 400) { // name taken or not valid: ask again
+				std::lock_guard lock(g_mutex);
+				g_model.joining    = false;
+				g_model.join_error = FailText(reply);
+				Touch();
+				continue;
+			}
+			DiscordResult(reply, false);
+			continue;
+		}
+		if (local_op == "id_discord_disconnect") {
+			const auto account = IdAccount::Load();
+			const Reply reply  = account ? IdService(IdAccount::SignedRequest(*account, {{"op", "discord_disconnect"}})) : Reply {};
+			std::lock_guard lock(g_mutex);
+			g_model.account_busy = false;
+			if (reply.status == 200) {
+				g_model.self_discord.clear();
+				g_model.account_done = "Discord no longer signs in to this ID.";
+			} else {
+				g_model.account_error = account ? FailText(reply) : "This PC is not signed in to your CrossCrease ID.";
+			}
+			Touch();
 			continue;
 		}
 		if (!action.is_null()) {
@@ -1565,6 +1746,34 @@ void Warning(const std::string& text, float width) {
 	ImGui::Dummy({0, S(2)});
 }
 
+constexpr ImU32 COL_DISCORD = IM_COL32(88, 101, 242, 255); // Discord's blurple
+
+bool DiscordButton(const char* label, float width) {
+	ImGui::PushStyleColor(ImGuiCol_Button, Vec(COL_DISCORD));
+	ImGui::PushStyleColor(ImGuiCol_ButtonHovered, Vec(IM_COL32(110, 122, 246, 255)));
+	ImGui::PushStyleColor(ImGuiCol_ButtonActive, Vec(IM_COL32(71, 82, 196, 255)));
+	ImGui::PushStyleColor(ImGuiCol_Text, Vec(IM_COL32(255, 255, 255, 255)));
+	const bool pressed = ImGui::Button(label, {width, ImGui::GetFrameHeight() + S(4)});
+	ImGui::PopStyleColor(4);
+	return pressed;
+}
+
+void CancelDiscord(Model& model) {
+	g_discord               = {};   // the poll thread sees it and stops (g_mutex is held by the UI)
+	model.discord_waiting   = false;
+	model.discord_need_name = false;
+}
+
+// While the browser is open: what to do there, and Cancel.
+bool DrawDiscordWaiting(Model& model, float width) {
+	if (!model.discord_waiting) return false;
+	Muted("Finish in your web browser: log in to Discord if asked and choose Authorize. This panel "
+	      "continues on its own.", width, 13);
+	ImGui::Dummy({0, S(4)});
+	if (Button("Cancel", false, false, width)) CancelDiscord(model);
+	return true;
+}
+
 void Heading(const char* text) {
 	ImGui::PushFont(g_font_strong, Px(S(14)));
 	ImGui::TextUnformatted(text);
@@ -1586,6 +1795,36 @@ void DrawJoin(Model& model, float width) {
 	ImGui::Dummy({0, S(4)});
 	if (!CanReachIdService()) {
 		Muted("Join or sign in with the CrossCrease launcher, then start the game again.", width, 14);
+		return;
+	}
+	if (DrawDiscordWaiting(model, width)) return;
+	if (model.discord_need_name) {
+		// A new player from Discord: the CrossCrease name (the Discord name is suggested).
+		if (g_ui.focus_input) {
+			std::snprintf(g_ui.id_name, sizeof(g_ui.id_name), "%s", model.discord_suggested.c_str());
+			ImGui::SetKeyboardFocusHere();
+			g_ui.focus_input = false;
+		}
+		Muted("Signed in with Discord as " + model.discord_name + ". Choose your CrossCrease name; Discord signs in "
+		      "to it from now on, on any PC.", width, 13);
+		ImGui::Dummy({0, S(4)});
+		bool submit = Field("##idname", "CrossCrease name", g_ui.id_name, sizeof(g_ui.id_name), width, false, true);
+		ImGui::Dummy({0, S(4)});
+		if (model.joining) ImGui::BeginDisabled();
+		submit |= Button(model.joining ? "Joining..." : "Join CrossCreaseNet", true, false, width);
+		if (model.joining) ImGui::EndDisabled();
+		if (submit && !model.joining) {
+			if (g_ui.id_name[0] == '\0') {
+				model.join_error = "Choose your CrossCrease name.";
+			} else {
+				model.joining = true;
+				model.join_error.clear();
+				Queue({{"op", "id_discord_name"}, {"name", std::string(g_ui.id_name)}});
+			}
+		}
+		ImGui::Dummy({0, S(4)});
+		Warning(model.join_error, width);
+		if (Button("Cancel", false, true, width)) CancelDiscord(model);
 		return;
 	}
 	const bool create = g_ui.join_mode == JoinMode::Create;
@@ -1649,6 +1888,14 @@ void DrawJoin(Model& model, float width) {
 		Wipe(password);
 	}
 	ImGui::Dummy({0, S(4)});
+	if (DiscordButton(create ? "Join with Discord" : "Sign in with Discord", width) && !model.joining) {
+		model.join_error.clear();
+		model.discord_waiting   = true;
+		model.discord_connect   = false;
+		g_ui.focus_input        = true; // for the name, if Discord brings a new player
+		Queue({{"op", "id_discord"}, {"connect", false}});
+	}
+	ImGui::Dummy({0, S(4)});
 	Warning(model.join_error, width);
 	if (create) {
 		Muted("3 to 16 letters, numbers, - or _. No password needed: this PC keeps your ID, and every "
@@ -1707,11 +1954,36 @@ void DrawAccount(Model& model, float width) {
 		if (Button("Sign in on this PC", true, false, width)) OpenJoin(model, JoinMode::Code);
 		return;
 	}
-	if (!model.has_password) {
-		Warning("No password yet. Your ID lives on this PC: add a password or sign in on another PC, so you "
-		        "keep it if this PC is lost.", width);
+	if (!model.has_password && model.self_discord.empty()) {
+		Warning("No password or Discord yet. Your ID lives on this PC: connect Discord, add a password or sign in "
+		        "on another PC, so you keep it if this PC is lost.", width);
 		ImGui::Dummy({0, S(4)});
 	}
+	// Discord
+	Heading("Discord");
+	if (!model.self_discord.empty()) {
+		Muted("Sign in with Discord as " + model.self_discord + " opens this ID on any PC.", width);
+		ImGui::Dummy({0, S(2)});
+		if (model.account_busy) ImGui::BeginDisabled();
+		if (Button("Disconnect Discord", false, true, width)) {
+			model.account_busy = true;
+			model.account_error.clear();
+			model.account_done.clear();
+			Queue({{"op", "id_discord_disconnect"}});
+		}
+		if (model.account_busy) ImGui::EndDisabled();
+	} else if (!(model.discord_waiting && model.discord_connect && DrawDiscordWaiting(model, width))) {
+		Muted("Then Sign in with Discord opens this ID on any PC, no code or password needed.", width);
+		ImGui::Dummy({0, S(2)});
+		if (DiscordButton("Connect Discord", width) && !model.discord_waiting) {
+			model.account_error.clear();
+			model.account_done.clear();
+			model.discord_waiting = true;
+			model.discord_connect = true;
+			Queue({{"op", "id_discord"}, {"connect", true}});
+		}
+	}
+	ImGui::Dummy({0, S(10)});
 	// Sign in on another PC
 	Heading("Sign in on another PC");
 	Muted("Make a code here, then choose Sign in on the other PC (in any CrossCrease game or the launcher). "
@@ -1821,8 +2093,9 @@ void DrawPanel(Model& model, float width, float height, float top) {
 					model.account_error.clear();
 					model.account_done.clear();
 				}
-				if (ImGui::IsItemHovered()) ImGui::SetTooltip(model.has_password ? "Your CrossCrease ID" : "Your CrossCrease ID: no password yet");
-				if (!model.has_password) {
+				if (ImGui::IsItemHovered()) ImGui::SetTooltip(model.has_password || !model.self_discord.empty() ? "Your CrossCrease ID"
+				                                                                    : "Your CrossCrease ID: no password or Discord yet");
+				if (!model.has_password && model.self_discord.empty()) {
 					ImGui::GetWindowDrawList()->AddCircleFilled({at.x + S(20), at.y + S(5)}, S(3), COL_AMBER, 12);
 				}
 				ImGui::SameLine();

@@ -37,6 +37,11 @@ std::string ServiceUrl();
 std::pair<int, std::string> HttpsPost(const std::string& url, const std::string& body);
 
 std::string HmacSha256Hex(const std::string& key, const std::string& text);
+std::string Sha256Hex(const std::string& text);
+// Random bytes from the system's cryptographic generator, as hex (empty if it failed).
+std::string RandomHex(size_t bytes);
+// Opens an https:// address in the player's web browser (Sign in with Discord). False if it could not.
+bool OpenInBrowser(const std::string& url);
 // {"id", "time", "payload", "signature"} for a player request, as the ID service expects.
 std::string SignedRequest(const Account& account, const nlohmann::json& data);
 

@@ -16,15 +16,22 @@
 
 #if !defined(_WIN32)
 #include <fcntl.h>
+#include <spawn.h>
+#include <sys/wait.h>
 #include <unistd.h>
+extern char** environ;
 #endif
 
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#include <bcrypt.h>
+#include <shellapi.h>
 #include <winhttp.h>
 #pragma comment(lib, "winhttp.lib")
+#pragma comment(lib, "bcrypt.lib")
+#pragma comment(lib, "shell32.lib")
 #endif
 
 namespace CrossCrease::FriendsPanel::IdAccount {
@@ -106,6 +113,42 @@ std::string Env(const char* name) {
 }
 
 } // namespace
+
+std::string Sha256Hex(const std::string& text) {
+	return Hex(Sha256(text));
+}
+
+std::string RandomHex(size_t bytes) {
+	std::string buffer(bytes, '\0');
+#if defined(_WIN32)
+	if (BCryptGenRandom(nullptr, reinterpret_cast<PUCHAR>(buffer.data()), static_cast<ULONG>(bytes),
+	                    BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0) {
+		return {};
+	}
+#else
+	std::ifstream random("/dev/urandom", std::ios::binary);
+	if (!random.read(buffer.data(), static_cast<std::streamsize>(bytes))) return {};
+#endif
+	return Hex(buffer);
+}
+
+bool OpenInBrowser(const std::string& url) {
+	if (url.rfind("https://", 0) != 0 && url.rfind("http://127.0.0.1", 0) != 0) return false;
+#if defined(_WIN32)
+	const int    size = MultiByteToWideChar(CP_UTF8, 0, url.c_str(), -1, nullptr, 0);
+	std::wstring wide(size > 0 ? size : 1, L'\0');
+	MultiByteToWideChar(CP_UTF8, 0, url.c_str(), -1, wide.data(), size);
+	return reinterpret_cast<INT_PTR>(ShellExecuteW(nullptr, L"open", wide.c_str(), nullptr, nullptr, SW_SHOWNORMAL)) > 32;
+#else
+	pid_t       pid  = 0;
+	std::string copy = url;
+	char*       argv[] = {const_cast<char*>("xdg-open"), copy.data(), nullptr};
+	if (posix_spawnp(&pid, "xdg-open", nullptr, nullptr, argv, environ) != 0) return false;
+	int status = 0;
+	waitpid(pid, &status, 0);
+	return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+#endif
+}
 
 std::string HmacSha256Hex(const std::string& key, const std::string& text) {
 	std::string block = key.size() > 64 ? Sha256(key) : key;
