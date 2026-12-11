@@ -4,6 +4,8 @@ Changes to the CrossCrease friends panel. Semantic versioning; the version is in
 
 ## Unreleased
 
+- Every signed request to the ID service carries a random `rid`, so the service can refuse a copied (replayed) request.
+
 - CrossCreaseNet: the name hint says a CrossCrease name starts with a letter (the service already required it).
 
 - Sign-in buttons redesigned: Join CrossCreaseNet and Sign in carry the CrossCrease CC mark, the Discord buttons

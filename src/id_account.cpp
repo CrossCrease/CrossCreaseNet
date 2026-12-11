@@ -290,7 +290,10 @@ std::pair<int, std::string> HttpsPost(const std::string& url, const std::string&
 std::string SignedRequest(const Account& account, const nlohmann::json& data) {
 	const auto stamp = std::chrono::duration_cast<std::chrono::seconds>(
 	                       std::chrono::system_clock::now().time_since_epoch()).count();
-	const std::string payload = data.dump();
+	// A fresh request id: the ID service refuses a signature it has already seen (replay guard).
+	nlohmann::json signed_data = data;
+	signed_data["rid"] = RandomHex(16);
+	const std::string payload = signed_data.dump();
 	return nlohmann::json {{"id", account.id},
 	                       {"time", stamp},
 	                       {"payload", payload},
