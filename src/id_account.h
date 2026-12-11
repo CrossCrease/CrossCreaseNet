@@ -29,7 +29,7 @@ std::optional<Account> Load();
 bool Save(const Account& account);
 void Remove();
 
-// https://id.crosscrease.com/v1; CROSSCREASE_ID_URL overrides it (http:// only for this PC).
+// https://net.crosscrease.com/v1; CROSSCREASE_ID_URL overrides it (http:// only for this PC).
 std::string ServiceUrl();
 
 // POSTs a JSON body to the ID service and returns the status (0: not reached) and the body. Windows:

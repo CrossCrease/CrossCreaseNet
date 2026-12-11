@@ -103,7 +103,7 @@ One file per user, shared by the CrossCrease launcher and every game:
 
 The secret signs this PC's requests; it is not the password and is never sent. Changing the
 password signs every other PC out (adding a first one does not) (the ID service then answers 401, and the panel removes the file and
-asks to sign in again). The ID service address is `https://id.crosscrease.com/v1`;
+asks to sign in again). The ID service address is `https://net.crosscrease.com/v1`;
 `CROSSCREASE_ID_URL` (only `http://127.0.0.1`, `http://localhost` or `http://[::1]`, for a local test service) and
 `CROSSCREASE_ID_FILE` override address and file for tests.
 

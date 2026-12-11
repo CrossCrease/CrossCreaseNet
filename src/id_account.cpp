@@ -37,7 +37,7 @@ extern char** environ;
 namespace CrossCrease::FriendsPanel::IdAccount {
 namespace {
 
-constexpr const char* DEFAULT_URL     = "https://id.crosscrease.com/v1";
+constexpr const char* DEFAULT_URL     = "https://net.crosscrease.com/v1";
 constexpr const char* PLAYER_SIGNATURE = "crosscrease-id-v1";
 
 // --- SHA-256 (FIPS 180-4) and HMAC (RFC 2104) ------------------------------------------------------
