@@ -49,6 +49,7 @@ constexpr size_t MAX_TOASTS   = 3;
 constexpr size_t MAX_MESSAGES = 200;
 constexpr size_t MAX_TEXT     = 240;
 constexpr auto   LINK_RETRY   = std::chrono::seconds(30); // after a failed automatic link
+constexpr auto   JOIN_INVITE  = std::chrono::seconds(60); // "Join CrossCreaseNet" notice: after the game's loading
 
 // --- Colours (CrossCrease website tokens) ------------------------------------------------------
 
@@ -471,6 +472,7 @@ void ApplyState(Model& model, Seen& seen, const Json& body, const std::string& a
 // --- CrossCreaseNet: create an ID, sign in, link this game's account -----------------------------
 
 Clock::time_point g_link_tried {};
+Clock::time_point g_started {};
 
 void Log(const std::string& line) {
 	if (g_host.log) g_host.log(line);
@@ -674,9 +676,9 @@ void Worker() {
 			not_linked = g_model.not_linked;
 		}
 		if (not_linked && !LinkFromIdFile(false)) {
-			static bool invited = false; // once per game start
+			static bool invited = false; // once per game start, once the menus are likely up
 			std::lock_guard lock(g_mutex);
-			if (!invited && g_model.id_name.empty()) {
+			if (!invited && g_model.id_name.empty() && Clock::now() - g_started > JOIN_INVITE) {
 				invited = true;
 				AddToast(g_model, {ToastKind::Info, "Join CrossCreaseNet",
 				                   "Press F3: one friends list for every CrossCrease game.", {}, {}, {}, TOAST_LONG, false});
@@ -1736,7 +1738,8 @@ float DrawChallengePill(const Model& model, float width, float top) {
 
 void Start(Host host) {
 	if (g_enabled.load() || !host.post) return;
-	g_host = std::move(host);
+	g_host    = std::move(host);
+	g_started = Clock::now();
 	g_enabled.store(true);
 	std::thread(Worker).detach();
 	if (g_host.log) g_host.log("CrossCrease friends: started (F3 opens the friends panel)");
