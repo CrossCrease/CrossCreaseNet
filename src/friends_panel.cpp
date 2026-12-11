@@ -116,6 +116,7 @@ enum class Reach { Starting, Ok, Offline, SignIn, Unsupported };
 
 struct Model {
 	Reach                  reach = Reach::Starting;
+	std::string            reach_text; // the service's reason when friends are not available
 	std::string            self_id, self_name, self_status;
 	std::string            self_game, self_version; // the game this ID is running right now
 	std::vector<Friend>    friends;
@@ -528,7 +529,8 @@ void Worker() {
 				g_model.reach = Reach::Offline;
 				wait = std::chrono::duration_cast<std::chrono::milliseconds>(POLL_OFFLINE);
 			} else {
-				g_model.reach = reply.status == 401 ? Reach::SignIn : Reach::Unsupported;
+				g_model.reach      = reply.status == 401 ? Reach::SignIn : Reach::Unsupported;
+				g_model.reach_text = Str(reply.body, "error");
 				wait = std::chrono::duration_cast<std::chrono::milliseconds>(POLL_REFUSED);
 			}
 			// Stale challenge counters keep counting down between replies.
@@ -1273,6 +1275,7 @@ void DrawPanel(Model& model, float width, float height, float top) {
 				ImGui::TextUnformatted(model.reach == Reach::Starting      ? "Connecting..."
 				                       : model.reach == Reach::Offline     ? "The CrossCrease server cannot be reached."
 				                       : model.reach == Reach::SignIn      ? "Sign in to CrossCrease again to see your friends."
+				                       : !model.reach_text.empty()         ? model.reach_text.c_str()
 				                                                           : "This server has no friends list yet.");
 				ImGui::PopTextWrapPos();
 				ImGui::PopStyleColor();
