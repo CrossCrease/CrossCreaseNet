@@ -32,6 +32,9 @@ add_subdirectory(externals/friends-panel)
 target_link_libraries(game PRIVATE crosscrease_friends_panel)
 ```
 
+A game that lists the sources itself instead needs all of `src/`: `friends_panel.cpp` and `id_account.cpp`
+(on Windows it links `winhttp.lib` through a `#pragma comment`).
+
 For sharp text, put the game's ImGui font atlas on FreeType with light hinting before adding fonts
 (build `misc/freetype/imgui_freetype.cpp`, linked to FreeType):
 `io.Fonts->SetFontLoader(ImGuiFreeType::GetFontLoader()); io.Fonts->FontLoaderFlags = ImGuiFreeTypeLoaderFlags_LightHinting;`.
