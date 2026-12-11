@@ -940,7 +940,8 @@ void Worker() {
 			} else {
 				g_model.reach      = reply.status == 401 ? Reach::SignIn : Reach::Unsupported;
 				g_model.reach_text = Str(reply.body, "error");
-				wait = std::chrono::duration_cast<std::chrono::milliseconds>(POLL_REFUSED);
+				// 503: briefly unavailable (for example the ID service restarting): ask again soon.
+				wait = std::chrono::duration_cast<std::chrono::milliseconds>(reply.status == 503 ? POLL_OFFLINE : POLL_REFUSED);
 			}
 			// Stale challenge counters keep counting down between replies.
 		}

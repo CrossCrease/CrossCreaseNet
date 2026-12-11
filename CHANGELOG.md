@@ -4,6 +4,8 @@ Changes to the CrossCrease friends panel. Semantic versioning; the version is in
 
 ## Unreleased
 
+- Join with Discord / Sign in with Discord (browser), with a name choice for new players; Connect and Disconnect
+  Discord under Your ID. A 503 from the game server (ID service briefly away) is asked again after 6 s, not 60 s.
 - One-click Join (a name, no password); Sign in with a one-time code from another PC, or name and password;
   Your ID (person icon) makes sign-in codes and adds or changes the password, with a reminder while there is none.
 - Security review fixes: tickets name this game's account (from the server's `notLinked` answer) so a

@@ -71,9 +71,17 @@ name (the game name is suggested), no password; this PC then holds the ID. **Sig
 one-time **sign-in code** made on a PC that is signed in (works once, for 10 minutes), or name and
 password for an ID that has one.
 
-**Your ID** (the person icon in the header, with an amber dot while the ID has no password) makes
-sign-in codes for other PCs and adds or changes the password. It says so while the ID has no
-password: the ID then lives only on the PCs signed in to it.
+**Join with Discord / Sign in with Discord** (on both tabs) opens Discord in the web browser.
+The panel keeps a random secret and sends only its SHA-256 to the ID service (`discord_start`),
+then asks every 2 seconds (`discord_poll` with the secret) until Discord answered in the
+browser: a Discord account already connected to an ID signs this PC in to it; a new one
+chooses a CrossCrease name (the Discord name is suggested). Cancel ends the wait. The ID
+service only reads the Discord user id and name (scope `identify`).
+
+**Your ID** (the person icon in the header, with an amber dot while the ID has neither a
+password nor Discord) makes sign-in codes for other PCs, connects or disconnects Discord
+(`discord_connect`, `discord_disconnect`, signed) and adds or changes the password. It says
+so while the ID has neither: the ID then lives only on the PCs signed in to it.
 
 Names, passwords and codes go **only to the ID service, over HTTPS** (`register`, `signin`,
 `signin_code`; `make_code` and `password` signed with the PC's secret), never
