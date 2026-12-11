@@ -2204,7 +2204,8 @@ void DrawPanel(Model& model, float width, float height, float top) {
 		} else if (g_ui.view == View::Account) {
 			ImGui::BeginChild("account", {inner, ImGui::GetContentRegionAvail().y - S(18)}, ImGuiChildFlags_None,
 			                  ImGuiWindowFlags_None);
-			DrawAccount(model, inner);
+			// The view scrolls: lay it out inside the scrollbar, not under it.
+			DrawAccount(model, ImGui::GetContentRegionAvail().x);
 			ImGui::EndChild();
 		} else {
 			ImGui::BeginChild("add", {inner, ImGui::GetContentRegionAvail().y - S(18)}, ImGuiChildFlags_None,
