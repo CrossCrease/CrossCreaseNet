@@ -141,6 +141,7 @@ struct Model {
 	bool                   not_linked = false;
 	std::string            id_name;         // the ID this PC is signed in to (the shared ID file), if any
 	bool                   joining = false; // a create / sign-in request is on its way
+	bool                   linking = false; // linking this game to the ID in the ID file
 	std::string            join_error;
 };
 
@@ -510,8 +511,17 @@ bool LinkFromIdFile(bool now) {
 	{
 		std::lock_guard lock(g_mutex);
 		g_model.id_name = account ? account->name : std::string();
+		g_model.linking = account && CanReachIdService();
+		Touch();
 	}
 	if (!account || !CanReachIdService()) return false;
+	struct Done {
+		~Done() {
+			std::lock_guard lock(g_mutex);
+			g_model.linking = false;
+			Touch();
+		}
+	} done;
 	const Reply ticket = IdService(IdAccount::SignedRequest(*account, {{"op", "ticket"}, {"game", g_host.game}}));
 	if (ticket.status == 401) {
 		// This PC was signed out (password changed elsewhere, or too many PCs): sign in again.
@@ -1127,7 +1137,7 @@ void DrawJoinCard(Model& model, float width) {
 	auto*        draw  = ImGui::GetWindowDrawList();
 	const ImVec2 start = ImGui::GetCursorScreenPos();
 	const float  pad   = S(12);
-	const bool   linking = !model.id_name.empty();
+	const bool   linking = model.linking;
 	const std::string body = linking ? "Linking this game to your CrossCrease ID " + model.id_name + "..."
 	                                 : "One friends list for every CrossCrease game. See who plays NHL 17, NHL 20 "
 	                                   "and NHL 27, chat and challenge them.";
