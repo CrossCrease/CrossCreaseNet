@@ -16,6 +16,7 @@
 #include <atomic>
 #include <cfloat>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <cstdio>
 #include <cstring>
@@ -654,12 +655,18 @@ float S(float value) {
 	return value * g_ui.scale;
 }
 
+// Text sizes in whole pixels: glyphs then land on the pixel grid and stay sharp at every scale.
+float Px(float size) {
+	return std::max(1.0f, std::round(size));
+}
+
 void Text(ImDrawList* draw, float size, ImVec2 position, ImU32 colour, const std::string& text, float wrap = 0.0f) {
-	draw->AddText(nullptr, size, position, colour, text.c_str(), text.c_str() + text.size(), wrap);
+	draw->AddText(nullptr, Px(size), {std::floor(position.x + 0.5f), std::floor(position.y + 0.5f)}, colour,
+	              text.c_str(), text.c_str() + text.size(), wrap);
 }
 
 ImVec2 Measure(float size, const std::string& text, float wrap = -1.0f) {
-	return ImGui::GetFont()->CalcTextSizeA(size, FLT_MAX, wrap, text.c_str(), text.c_str() + text.size());
+	return ImGui::GetFont()->CalcTextSizeA(Px(size), FLT_MAX, wrap, text.c_str(), text.c_str() + text.size());
 }
 
 std::string Fit(float size, const std::string& text, float width) {
@@ -951,7 +958,7 @@ void FriendRow(Model& model, const Friend& f, float width) {
 void SectionLabel(const char* text) {
 	ImGui::Dummy({0, S(2)});
 	ImGui::PushStyleColor(ImGuiCol_Text, Vec(COL_MUTED));
-	ImGui::PushFont(nullptr, S(12));
+	ImGui::PushFont(nullptr, Px(S(12)));
 	ImGui::TextUnformatted(text);
 	ImGui::PopFont();
 	ImGui::PopStyleColor();
@@ -1240,7 +1247,7 @@ void DrawPanel(Model& model, float width, float height, float top) {
 	ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, S(8));
 	ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, S(1));
 	ImGui::PushStyleVar(ImGuiStyleVar_PopupBorderSize, S(1));
-	ImGui::PushFont(nullptr, S(14));
+	ImGui::PushFont(nullptr, Px(S(14)));
 	constexpr ImGuiWindowFlags flags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
 	                                   ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings |
 	                                   ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse;
@@ -1250,7 +1257,7 @@ void DrawPanel(Model& model, float width, float height, float top) {
 			// Header: title, online count, add, close.
 			const int online = static_cast<int>(std::count_if(model.friends.begin(), model.friends.end(), Online));
 			ImGui::AlignTextToFramePadding();
-			ImGui::PushFont(g_font_strong, S(16));
+			ImGui::PushFont(g_font_strong, Px(S(16)));
 			ImGui::TextUnformatted("Friends");
 			ImGui::PopFont();
 			ImGui::SameLine();
@@ -1292,7 +1299,7 @@ void DrawPanel(Model& model, float width, float height, float top) {
 		// Footer: the last notice, or the keys.
 		const bool notice = !model.notice.empty() && Clock::now() - model.notice_at < std::chrono::seconds(5);
 		ImGui::SetCursorPosY(ImGui::GetWindowHeight() - ImGui::GetStyle().WindowPadding.y - S(14));
-		ImGui::PushFont(nullptr, S(11.5f));
+		ImGui::PushFont(nullptr, Px(S(11.5f)));
 		ImGui::PushStyleColor(ImGuiCol_Text, Vec(notice ? COL_AMBER : COL_MUTED));
 		ImGui::TextUnformatted(notice ? Fit(S(11.5f), model.notice, inner).c_str() : "F3 close   Esc back   Right-click a friend for more");
 		ImGui::PopStyleColor();
@@ -1340,7 +1347,7 @@ std::vector<ImVec4> DrawToasts(Model& model, float width, float top) {
 		ImGui::Begin(name.c_str(), nullptr,
 		             ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
 		                 ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav);
-		ImGui::PushFont(nullptr, S(13));
+		ImGui::PushFont(nullptr, Px(S(13)));
 		auto*       draw   = ImGui::GetWindowDrawList();
 		const ImU32 accent = t.kind == ToastKind::Challenge ? COL_CREASE : t.kind == ToastKind::Request ? COL_WORKS : COL_MUTED;
 		draw->AddCircleFilled({a.x + pad + S(3), a.y + pad + S(7.5f)}, S(3.5f), accent);
@@ -1446,15 +1453,21 @@ void Tick(SDL_Window* window) {
 	if (g_enabled.load(std::memory_order_acquire)) ApplyCapture(window);
 }
 
-// SDL reports mouse positions in window coordinates; the overlay draws in pixels. They differ when
-// Windows display scaling is not 100 %.
+// How many screen pixels one unit of the game's ImGui space is (ImGuiIO::DisplayFramebufferScale,
+// read while drawing): 1 when the game draws its overlay in pixels, the display scaling when it
+// draws in window points and lets ImGui scale up (text is then rasterized at full pixel density).
+std::atomic<float> g_draw_scale_x {1.0f}, g_draw_scale_y {1.0f};
+
+// SDL reports mouse positions in window coordinates; the panel works in the game's ImGui space.
+// The two differ when Windows display scaling is not 100 %.
 ImVec2 ToPixels(SDL_Window* window, float x, float y) {
 	int w = 0, h = 0, pw = 0, ph = 0;
 	if (window != nullptr && SDL_GetWindowSize(window, &w, &h) && SDL_GetWindowSizeInPixels(window, &pw, &ph) &&
 	    w > 0 && h > 0) {
-		return {x * static_cast<float>(pw) / static_cast<float>(w), y * static_cast<float>(ph) / static_cast<float>(h)};
+		x *= static_cast<float>(pw) / static_cast<float>(w);
+		y *= static_cast<float>(ph) / static_cast<float>(h);
 	}
-	return {x, y};
+	return {x / g_draw_scale_x.load(std::memory_order_relaxed), y / g_draw_scale_y.load(std::memory_order_relaxed)};
 }
 
 bool ProcessInput(SDL_Window* window, const SDL_Event& event) {
@@ -1574,6 +1587,12 @@ void AddFonts(ImGuiIO& io) {
 			if (std::filesystem::is_regular_file(path, error)) {
 				ImFontConfig config;
 				config.Flags = ImFontFlags_NoLoadError;
+				// Sharp small text: glyphs snapped to whole pixels, no sub-pixel oversampling (it
+				// blurs at panel sizes), a little more ink for thin strokes on the dark panel.
+				config.PixelSnapH         = true;
+				config.OversampleH        = 1;
+				config.OversampleV        = 1;
+				config.RasterizerMultiply = 1.15f;
 				if (ImFont* font = io.Fonts->AddFontFromFileTTF(path, 0.0f, &config)) return font;
 			}
 		}
@@ -1592,6 +1611,9 @@ void AddFonts(ImGuiIO& io) {
 void Draw(float width, float height, float top) {
 	if (!g_enabled.load(std::memory_order_acquire)) return;
 	g_ui.scale = std::clamp(height / 800.0f, 0.95f, 2.6f);
+	const ImVec2 framebuffer_scale = ImGui::GetIO().DisplayFramebufferScale;
+	g_draw_scale_x.store(framebuffer_scale.x > 0.0f ? framebuffer_scale.x : 1.0f, std::memory_order_relaxed);
+	g_draw_scale_y.store(framebuffer_scale.y > 0.0f ? framebuffer_scale.y : 1.0f, std::memory_order_relaxed);
 	ImGui::PushFont(g_font, 0.0f);
 	const bool open   = g_open.load(std::memory_order_acquire);
 	g_ui.opened_frame = open && !g_ui.was_open;
