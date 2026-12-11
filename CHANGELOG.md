@@ -4,6 +4,8 @@ Changes to the CrossCrease friends panel. Semantic versioning; the version is in
 
 ## Unreleased
 
+- One-click Join (a name, no password); Sign in with a one-time code from another PC, or name and password;
+  Your ID (person icon) makes sign-in codes and adds or changes the password, with a reminder while there is none.
 - Security review fixes: tickets name this game's account (from the server's `notLinked` answer) so a
   copied ticket cannot link anyone else; the ID file is removed only on a real sign-out (`signedOut`), and a
   wrong PC clock shows a message instead; `CROSSCREASE_ID_URL` accepts only a local test address; the ID

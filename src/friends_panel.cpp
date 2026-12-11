@@ -621,6 +621,7 @@ void JoinOrSignIn(Json& action) {
 // (id_password). Both are signed with this PC's secret from the ID file, straight to the ID service.
 void AccountAction(Json& action) {
 	const std::string op      = action.value("op", "");
+	const bool        first   = action.value("old", "").empty(); // adding a password to a one-click ID
 	const auto        account = IdAccount::Load();
 	Reply             reply;
 	if (account) {
@@ -645,7 +646,8 @@ void AccountAction(Json& action) {
 		IdAccount::Account updated = *account;
 		updated.secret             = Str(reply.body, "secret"); // the other PCs were signed out
 		if (!IdAccount::Save(updated)) error = "The password is saved, but this PC could not keep its sign-in.";
-		done = "Password saved. Your other PCs were signed out.";
+		done = first ? "Password saved. You can now also sign in with your name and password."
+		             : "Password changed. Your other PCs were signed out.";
 		std::lock_guard lock(g_mutex);
 		g_model.has_password = true;
 	} else if (reply.status == 401 && Bool(reply.body, "signedOut")) {

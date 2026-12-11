@@ -66,11 +66,17 @@ them, as NHL 27 does).
 ## Join CrossCreaseNet
 
 A player whose game account has no CrossCrease ID sees "Join CrossCreaseNet" at the top of the
-panel (and once per game start a notice: "Press F3"). Create ID asks for a CrossCrease name
-(the game name is suggested), a password and the password again; Sign in asks for name and
-password. The same name and password work in the CrossCrease launcher and in every game.
+panel (and once per game start a notice: "Press F3"). **Join** takes one click: a CrossCrease
+name (the game name is suggested), no password; this PC then holds the ID. **Sign in** takes a
+one-time **sign-in code** made on a PC that is signed in (works once, for 10 minutes), or name and
+password for an ID that has one.
 
-Names and passwords go **only to the ID service, over HTTPS** (`register` / `signin`), never
+**Your ID** (the person icon in the header, with an amber dot while the ID has no password) makes
+sign-in codes for other PCs and adds or changes the password. It says so while the ID has no
+password: the ID then lives only on the PCs signed in to it.
+
+Names, passwords and codes go **only to the ID service, over HTTPS** (`register`, `signin`,
+`signin_code`; `make_code` and `password` signed with the PC's secret), never
 through the game server, whose connection may not be encrypted. The answer (the ID and this PC's
 secret) goes into the ID file; the panel then gets a ticket from the ID service (signed with the
 secret) and sends `link` with it to the game server, which links the signed-in game account. When
@@ -88,7 +94,7 @@ One file per user, shared by the CrossCrease launcher and every game:
 ```
 
 The secret signs this PC's requests; it is not the password and is never sent. Changing the
-password signs every PC out (the ID service then answers 401, and the panel removes the file and
+password signs every other PC out (adding a first one does not) (the ID service then answers 401, and the panel removes the file and
 asks to sign in again). The ID service address is `https://id.crosscrease.com/v1`;
 `CROSSCREASE_ID_URL` (only `http://127.0.0.1`, `http://localhost` or `http://[::1]`, for a local test service) and
 `CROSSCREASE_ID_FILE` override address and file for tests.
