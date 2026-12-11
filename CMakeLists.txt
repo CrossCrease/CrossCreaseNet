@@ -10,6 +10,8 @@ project(crosscrease_friends_panel LANGUAGES CXX)
 
 add_library(crosscrease_friends_panel STATIC
     src/friends_panel.cpp
+    src/id_account.cpp
+    src/id_account.h
     include/crosscrease/friends_panel.h)
 target_include_directories(crosscrease_friends_panel PUBLIC include)
 target_compile_features(crosscrease_friends_panel PUBLIC cxx_std_20)

@@ -57,6 +57,13 @@ struct Host {
     std::function<void(bool open)> capture_changed;
     // Optional: a line for the game's log.
     std::function<void(const std::string& line)> log;
+    // Sends a JSON body (POST, Content-Type: application/json) to the CrossCrease ID service at
+    // `url` over HTTPS and waits for the reply (status 0 when it cannot be reached). Called on the
+    // panel's own thread. Creating an ID and signing in ("Join CrossCreaseNet") go only this way,
+    // never through the game server, because they carry the player's password. Optional on
+    // Windows (the panel uses WinHTTP); elsewhere, without it the panel tells the player to sign in
+    // with the CrossCrease launcher.
+    std::function<Reply(const std::string& url, const std::string& body)> https_post;
 };
 
 // Starts the panel (once). Without host.post the panel stays off.

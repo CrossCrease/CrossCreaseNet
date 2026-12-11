@@ -48,11 +48,46 @@ Then give the panel a `Host` (see [include/crosscrease/friends_panel.h](include/
 | `where` | where the player is in the game right now, read from the game (optional) |
 | `into_online_versus` | takes the player into Online Versus after a challenge is accepted (optional; without it the panel tells the player where to go) |
 | `capture_changed` | the panel opened or closed: drop held game input (optional) |
+| `https_post` | HTTPS to the ID service, for Join CrossCreaseNet (optional on Windows, where the panel uses WinHTTP) |
 
 The game calls `ProcessInput` and `Tick` from its event loop, and `AddFonts`, `FeedInput` and
 `Draw` from its ImGui frame. The request protocol is the CrossCrease ID service's player protocol
 (`state`, `send`, `search`, `request`, `respond`, `cancel_request`, `remove`, `block`,
 `challenge`, `challenge_respond`, `challenge_cancel`).
+
+The game server must also accept `link` (`ticket`), answering a state request for a game account
+with no CrossCrease ID with `"notLinked": true` (404 when it has no friends of its own, or 200 with
+them, as NHL 27 does).
+
+## Join CrossCreaseNet
+
+A player whose game account has no CrossCrease ID sees "Join CrossCreaseNet" at the top of the
+panel (and once per game start a notice: "Press F3"). Create ID asks for a CrossCrease name
+(the game name is suggested), a password and the password again; Sign in asks for name and
+password. The same name and password work in the CrossCrease launcher and in every game.
+
+Names and passwords go **only to the ID service, over HTTPS** (`register` / `signin`), never
+through the game server, whose connection may not be encrypted. The answer (the ID and this PC's
+secret) goes into the ID file; the panel then gets a ticket from the ID service (signed with the
+secret) and sends `link` with it to the game server, which links the signed-in game account. When
+the ID file already holds an ID (created in the launcher or another game), the panel links on its
+own, without asking anything.
+
+### The ID file
+
+One file per user, shared by the CrossCrease launcher and every game:
+`%APPDATA%\CrossCrease\crosscrease-id.json` on Windows, `$XDG_CONFIG_HOME/CrossCrease/crosscrease-id.json`
+(or `~/.config/CrossCrease/...`) elsewhere:
+
+```json
+{"schema": 1, "id": "<32 hex>", "name": "<CrossCrease name>", "secret": "<64 hex, this PC only>"}
+```
+
+The secret signs this PC's requests; it is not the password and is never sent. Changing the
+password signs every PC out (the ID service then answers 401, and the panel removes the file and
+asks to sign in again). The ID service address is `https://id.crosscrease.com/v1`;
+`CROSSCREASE_ID_URL` (HTTPS, or `http://127.0.0.1...` for a local test service) and
+`CROSSCREASE_ID_FILE` override address and file for tests.
 
 **Never fork the panel per game.** A feature added here reaches every game; game-specific code
 stays in the game's `Host`.

@@ -6,6 +6,8 @@
 
 #include "crosscrease/friends_panel.h"
 
+#include "id_account.h"
+
 #include "imgui.h"
 
 #include <SDL3/SDL.h>
@@ -46,6 +48,7 @@ constexpr auto SEARCH_DELAY = std::chrono::milliseconds(300);
 constexpr size_t MAX_TOASTS   = 3;
 constexpr size_t MAX_MESSAGES = 200;
 constexpr size_t MAX_TEXT     = 240;
+constexpr auto   LINK_RETRY   = std::chrono::seconds(30); // after a failed automatic link
 
 // --- Colours (CrossCrease website tokens) ------------------------------------------------------
 
@@ -134,6 +137,11 @@ struct Model {
 	std::string            notice;
 	Clock::time_point      notice_at;
 	std::vector<Toast>     toasts;
+	// CrossCreaseNet: this game account has no CrossCrease ID yet (the server said notLinked).
+	bool                   not_linked = false;
+	std::string            id_name;         // the ID this PC is signed in to (the shared ID file), if any
+	bool                   joining = false; // a create / sign-in request is on its way
+	std::string            join_error;
 };
 
 std::mutex              g_mutex;
@@ -459,6 +467,105 @@ void ApplyState(Model& model, Seen& seen, const Json& body, const std::string& a
 	seen.first = false;
 }
 
+// --- CrossCreaseNet: create an ID, sign in, link this game's account -----------------------------
+
+Clock::time_point g_link_tried {};
+
+void Log(const std::string& line) {
+	if (g_host.log) g_host.log(line);
+}
+
+bool CanReachIdService() {
+#if defined(_WIN32)
+	return true;
+#else
+	return static_cast<bool>(g_host.https_post);
+#endif
+}
+
+Reply IdService(const std::string& body) {
+	Reply reply;
+	try {
+		if (g_host.https_post) {
+			reply = g_host.https_post(IdAccount::ServiceUrl(), body);
+		} else {
+			auto [status, text] = IdAccount::HttpsPost(IdAccount::ServiceUrl(), body);
+			reply.status        = status;
+			reply.body          = Json::parse(text, nullptr, false);
+		}
+	} catch (...) {
+		reply = Reply {};
+	}
+	if (!reply.body.is_object()) reply.body = Json::object();
+	return reply;
+}
+
+// Links this game's account to the ID in the shared ID file: a ticket from the ID service (signed
+// with this PC's secret), handed to the game server. now: the player just signed in (no waiting).
+// Called on the panel's thread without g_mutex. True when linked.
+bool LinkFromIdFile(bool now) {
+	if (!now && Clock::now() - g_link_tried < LINK_RETRY) return false;
+	g_link_tried = Clock::now();
+	const auto account = IdAccount::Load();
+	{
+		std::lock_guard lock(g_mutex);
+		g_model.id_name = account ? account->name : std::string();
+	}
+	if (!account || !CanReachIdService()) return false;
+	const Reply ticket = IdService(IdAccount::SignedRequest(*account, {{"op", "ticket"}, {"game", g_host.game}}));
+	if (ticket.status == 401) {
+		// This PC was signed out (password changed elsewhere, or too many PCs): sign in again.
+		IdAccount::Remove();
+		std::lock_guard lock(g_mutex);
+		g_model.id_name.clear();
+		g_model.join_error = "You were signed out of CrossCreaseNet on this PC. Sign in again.";
+		Touch();
+		return false;
+	}
+	if (ticket.status != 200 || Str(ticket.body, "ticket").empty()) {
+		Log("CrossCrease friends: CrossCrease ID service not reachable (" + std::to_string(ticket.status) + ")");
+		return false;
+	}
+	const Reply linked = Post({{"op", "link"}, {"ticket", Str(ticket.body, "ticket")}});
+	Log("CrossCrease friends: link to CrossCrease ID " + account->name + ": " +
+	    (linked.status == 200 ? std::string("linked") : std::to_string(linked.status)));
+	if (linked.status != 200) return false;
+	std::lock_guard lock(g_mutex);
+	g_model.not_linked = false;
+	g_poll_now         = true;
+	return true;
+}
+
+// "Join CrossCreaseNet": a new ID (id_register) or signing this PC in (id_signin), straight to the
+// ID service over HTTPS; then the shared ID file is written and this game's account linked.
+void JoinOrSignIn(const Json& action) {
+	const bool  create = action.value("op", "") == "id_register";
+	const Reply reply  = IdService(Json {{"op", create ? "register" : "signin"},
+	                                     {"name", action.value("name", "")},
+	                                     {"password", action.value("password", "")}}
+	                                   .dump());
+	std::string error;
+	if (reply.status == 200) {
+		const IdAccount::Account account {Str(reply.body, "id"), Str(reply.body, "name"), Str(reply.body, "secret")};
+		if (!IdAccount::Save(account)) {
+			error = "Your CrossCrease ID could not be saved on this PC.";
+		} else {
+			Log(std::string("CrossCrease friends: ") + (create ? "created" : "signed in to") + " CrossCrease ID " +
+			    account.name);
+			if (!LinkFromIdFile(true)) error = "Signed in, but this game could not be linked yet. It tries again shortly.";
+		}
+	} else {
+		error = reply.status == 0 ? "CrossCreaseNet cannot be reached. Check your internet connection."
+		                          : Str(reply.body, "error");
+		if (error.empty()) error = "That did not work (" + std::to_string(reply.status) + ").";
+	}
+	std::lock_guard lock(g_mutex);
+	g_model.joining    = false;
+	g_model.join_error = error;
+	if (error.empty()) Notice(g_model, "Welcome to CrossCreaseNet.");
+	Touch();
+}
+
 void Worker() {
 	Seen seen;
 	auto wait = std::chrono::milliseconds(0);
@@ -474,6 +581,11 @@ void Worker() {
 				action = std::move(g_actions.front());
 				g_actions.pop_front();
 			}
+		}
+		if (!action.is_null() && (action.value("op", "") == "id_register" || action.value("op", "") == "id_signin")) {
+			JoinOrSignIn(action);
+			action = Json(); // drop the password copy
+			continue;
 		}
 		if (!action.is_null()) {
 			const Reply reply = Post(action);
@@ -523,8 +635,18 @@ void Worker() {
 		{
 			std::lock_guard lock(g_mutex);
 			const bool open = g_open.load(std::memory_order_acquire);
-			if (reply.status == 200) {
-				ApplyState(g_model, seen, reply.body, asked_peer, open);
+			if (reply.status == 200 || (reply.status == 404 && Bool(reply.body, "notLinked"))) {
+				// notLinked: no CrossCrease ID for this account yet. NHL 27 still answers with its own
+				// friends (200); NHL 17 and NHL 20 have none (404).
+				g_model.not_linked = Bool(reply.body, "notLinked");
+				if (reply.status == 200) {
+					ApplyState(g_model, seen, reply.body, asked_peer, open);
+				} else {
+					g_model.reach = Reach::Ok;
+					g_model.friends.clear();
+					g_model.incoming.clear();
+					g_model.outgoing.clear();
+				}
 				wait = std::chrono::duration_cast<std::chrono::milliseconds>(open ? POLL_OPEN : POLL_CLOSED);
 			} else if (reply.status == 0) {
 				g_model.reach = Reach::Offline;
@@ -535,6 +657,20 @@ void Worker() {
 				wait = std::chrono::duration_cast<std::chrono::milliseconds>(POLL_REFUSED);
 			}
 			// Stale challenge counters keep counting down between replies.
+		}
+		bool not_linked = false;
+		{
+			std::lock_guard lock(g_mutex);
+			not_linked = g_model.not_linked;
+		}
+		if (not_linked && !LinkFromIdFile(false)) {
+			static bool invited = false; // once per game start
+			std::lock_guard lock(g_mutex);
+			if (!invited && g_model.id_name.empty()) {
+				invited = true;
+				AddToast(g_model, {ToastKind::Info, "Join CrossCreaseNet",
+				                   "Press F3: one friends list for every CrossCrease game.", {}, {}, {}, TOAST_LONG, false});
+			}
 		}
 		Touch();
 	}
@@ -628,7 +764,7 @@ void ApplyCapture(SDL_Window* window) {
 
 // --- Overlay (render thread) -------------------------------------------------------------------
 
-enum class View { List, Chat, Add };
+enum class View { List, Chat, Add, Join };
 
 struct Ui {
 	View              view = View::List;
@@ -645,6 +781,11 @@ struct Ui {
 	std::string       chat_peer; // reopened with the panel
 	float             scale = 1.0f;
 	ImVec2            mode_anchor;
+	// Join CrossCreaseNet
+	bool              join_create = true; // Create ID (true) or Sign in
+	char              id_name[24] {};
+	char              password[132] {};
+	char              password2[132] {};
 };
 
 Ui g_ui;
@@ -776,11 +917,17 @@ void OpenChat(Model& model, const std::string& peer) {
 	PollSoon();
 }
 
+void ClearPasswords() {
+	std::fill(std::begin(g_ui.password), std::end(g_ui.password), '\0');
+	std::fill(std::begin(g_ui.password2), std::end(g_ui.password2), '\0');
+}
+
 void Back(Model& model) {
 	if (g_ui.view == View::List) {
 		g_open.store(false, std::memory_order_release);
 		return;
 	}
+	if (g_ui.view == View::Join) ClearPasswords();
 	g_ui.view = View::List;
 	model.conversation.clear();
 	model.messages.clear();
@@ -964,7 +1111,48 @@ void SectionLabel(const char* text) {
 	ImGui::PopStyleColor();
 }
 
+void OpenJoin(Model& model, bool create) {
+	g_ui.view          = View::Join;
+	g_ui.join_create   = create;
+	g_ui.focus_input   = true;
+	model.join_error.clear();
+	if (g_ui.id_name[0] == '\0' && create && !model.self_name.empty()) {
+		// Suggest the name the player uses in this game.
+		std::snprintf(g_ui.id_name, sizeof(g_ui.id_name), "%s", model.self_name.substr(0, 16).c_str());
+	}
+}
+
+// The invitation on top of the list while this game account has no CrossCrease ID.
+void DrawJoinCard(Model& model, float width) {
+	auto*        draw  = ImGui::GetWindowDrawList();
+	const ImVec2 start = ImGui::GetCursorScreenPos();
+	const float  pad   = S(12);
+	const bool   linking = !model.id_name.empty();
+	const std::string body = linking ? "Linking this game to your CrossCrease ID " + model.id_name + "..."
+	                                 : "One friends list for every CrossCrease game. See who plays NHL 17, NHL 20 "
+	                                   "and NHL 27, chat and challenge them.";
+	const float  text_w = width - pad * 2;
+	const float  body_h = Measure(S(13), body, text_w).y;
+	const float  height = pad + S(18) + S(6) + body_h + (linking ? 0.0f : S(10) + ImGui::GetFrameHeight()) + pad;
+	draw->AddRectFilled(start, {start.x + width, start.y + height}, COL_SURFACE, S(10));
+	draw->AddRect(start, {start.x + width, start.y + height}, COL_CREASE, S(10), 0, std::max(1.0f, S(1)));
+	ImGui::PushFont(g_font_strong, Px(S(15)));
+	Text(draw, S(15), {start.x + pad, start.y + pad}, COL_TEXT, "Join CrossCreaseNet");
+	ImGui::PopFont();
+	Text(draw, S(13), {start.x + pad, start.y + pad + S(24)}, COL_MUTED, body, text_w);
+	if (!linking) {
+		ImGui::SetCursorScreenPos({start.x + pad, start.y + pad + S(24) + body_h + S(10)});
+		const float half = (text_w - S(6)) / 2;
+		if (Button("Create ID", true, false, half)) OpenJoin(model, true);
+		ImGui::SameLine();
+		if (Button("Sign in", false, false, half)) OpenJoin(model, false);
+	}
+	ImGui::SetCursorScreenPos({start.x, start.y + height});
+	ImGui::Dummy({width, S(8)});
+}
+
 void DrawList(Model& model, float width) {
+	if (model.not_linked) DrawJoinCard(model, width);
 	DrawChallengeCard(model, width);
 	if (!model.room_id.empty()) {
 		ImGui::PushID("room");
@@ -1002,6 +1190,7 @@ void DrawList(Model& model, float width) {
 	}
 	std::vector<const Friend*> online, offline;
 	for (const auto& f: model.friends) (Online(f) ? online : offline).push_back(&f);
+	if (model.friends.empty() && model.not_linked) return;
 	if (model.friends.empty()) {
 		ImGui::Dummy({0, S(10)});
 		ImGui::PushStyleColor(ImGuiCol_Text, Vec(COL_MUTED));
@@ -1223,6 +1412,108 @@ void DrawAdd(Model& model, float width) {
 	}
 }
 
+bool Field(const char* id, const char* label, char* buffer, size_t size, float width, bool secret, bool last) {
+	ImGui::PushStyleColor(ImGuiCol_Text, Vec(COL_MUTED));
+	ImGui::TextUnformatted(label);
+	ImGui::PopStyleColor();
+	ImGui::SetNextItemWidth(width);
+	ImGui::PushStyleColor(ImGuiCol_FrameBg, Vec(COL_SURFACE));
+	ImGuiInputTextFlags flags = secret ? ImGuiInputTextFlags_Password : ImGuiInputTextFlags_CharsNoBlank;
+	if (last) flags |= ImGuiInputTextFlags_EnterReturnsTrue;
+	const bool entered = ImGui::InputText(id, buffer, size, flags);
+	ImGui::PopStyleColor();
+	ImGui::Dummy({0, S(2)});
+	return last && entered;
+}
+
+// "Join CrossCreaseNet": create a CrossCrease ID or sign this PC in. The same name and password
+// work in the CrossCrease launcher and in every CrossCrease game.
+void DrawJoin(Model& model, float width) {
+	if (IconButton("back", Icon::Back)) {
+		Back(model);
+		return;
+	}
+	ImGui::SameLine();
+	ImGui::AlignTextToFramePadding();
+	ImGui::PushFont(g_font_strong, Px(S(16)));
+	ImGui::TextUnformatted("Join CrossCreaseNet");
+	ImGui::PopFont();
+	ImGui::Dummy({0, S(4)});
+	if (!CanReachIdService()) {
+		ImGui::PushStyleColor(ImGuiCol_Text, Vec(COL_MUTED));
+		ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + width);
+		ImGui::TextUnformatted("Create your CrossCrease ID or sign in with the CrossCrease launcher, then start the game again.");
+		ImGui::PopTextWrapPos();
+		ImGui::PopStyleColor();
+		return;
+	}
+	// Create ID | Sign in
+	const float half = (width - S(6)) / 2;
+	if (Button("Create ID", g_ui.join_create, !g_ui.join_create, half) && !g_ui.join_create) {
+		g_ui.join_create = true;
+		model.join_error.clear();
+	}
+	ImGui::SameLine();
+	if (Button("Sign in", !g_ui.join_create, g_ui.join_create, half) && g_ui.join_create) {
+		g_ui.join_create = false;
+		model.join_error.clear();
+	}
+	ImGui::Dummy({0, S(6)});
+	if (g_ui.focus_input) {
+		ImGui::SetKeyboardFocusHere();
+		g_ui.focus_input = false;
+	}
+	bool submit = Field("##idname", "CrossCrease name", g_ui.id_name, sizeof(g_ui.id_name), width, false, false);
+	submit |= Field("##password", "Password", g_ui.password, sizeof(g_ui.password), width, true, !g_ui.join_create);
+	if (g_ui.join_create) {
+		submit |= Field("##password2", "Repeat password", g_ui.password2, sizeof(g_ui.password2), width, true, true);
+	}
+	ImGui::Dummy({0, S(4)});
+	const char* action = g_ui.join_create ? (model.joining ? "Creating..." : "Create my CrossCrease ID")
+	                                      : (model.joining ? "Signing in..." : "Sign in");
+	if (model.joining) ImGui::BeginDisabled();
+	submit |= Button(action, true, false, width);
+	if (model.joining) ImGui::EndDisabled();
+	if (submit && !model.joining) {
+		const std::string name = g_ui.id_name, password = g_ui.password;
+		if (name.empty() || password.empty()) {
+			model.join_error = "Enter your CrossCrease name and password.";
+		} else if (g_ui.join_create && password != g_ui.password2) {
+			model.join_error = "The two passwords are different.";
+		} else if (g_ui.join_create && password.size() < 8) {
+			model.join_error = "A password has at least 8 characters.";
+		} else {
+			model.joining = true;
+			model.join_error.clear();
+			Queue({{"op", g_ui.join_create ? "id_register" : "id_signin"}, {"name", name}, {"password", password}});
+			ClearPasswords();
+		}
+	}
+	ImGui::Dummy({0, S(4)});
+	ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + width);
+	if (!model.join_error.empty()) {
+		ImGui::PushStyleColor(ImGuiCol_Text, Vec(COL_AMBER));
+		ImGui::TextUnformatted(model.join_error.c_str());
+		ImGui::PopStyleColor();
+		ImGui::Dummy({0, S(2)});
+	}
+	ImGui::PushStyleColor(ImGuiCol_Text, Vec(COL_MUTED));
+	ImGui::PushFont(nullptr, Px(S(12.5f)));
+	ImGui::TextUnformatted(g_ui.join_create
+	                           ? "3 to 16 letters, numbers, - or _ for the name; at least 8 characters for the password. "
+	                             "Use the same name and password in the CrossCrease launcher and in every CrossCrease game."
+	                           : "The name and password of your CrossCrease ID, from the CrossCrease launcher or any "
+	                             "CrossCrease game.");
+	ImGui::PopFont();
+	ImGui::PopStyleColor();
+	ImGui::PopTextWrapPos();
+	// Done: back to the list, which now shows CrossCreaseNet friends.
+	if (!model.joining && !model.not_linked && model.join_error.empty()) {
+		g_ui.view = View::List;
+		ClearPasswords();
+	}
+}
+
 void DrawPanel(Model& model, float width, float height, float top) {
 	const float panel_w = S(296);
 	const float margin  = S(14);
@@ -1264,8 +1555,12 @@ void DrawPanel(Model& model, float width, float height, float top) {
 			ImGui::TextColored(Vec(COL_MUTED), "%d online", online);
 			ImGui::SameLine(inner - S(52));
 			if (IconButton("add", Icon::Plus)) {
-				g_ui.view        = View::Add;
-				g_ui.focus_input = true;
+				if (model.not_linked) {
+					OpenJoin(model, true);
+				} else {
+					g_ui.view        = View::Add;
+					g_ui.focus_input = true;
+				}
 			}
 			if (ImGui::IsItemHovered()) ImGui::SetTooltip("Add friends");
 			ImGui::SameLine();
@@ -1290,6 +1585,11 @@ void DrawPanel(Model& model, float width, float height, float top) {
 			ImGui::EndChild();
 		} else if (g_ui.view == View::Chat) {
 			DrawChat(model, inner, panel_h);
+		} else if (g_ui.view == View::Join) {
+			ImGui::BeginChild("join", {inner, ImGui::GetContentRegionAvail().y - S(18)}, ImGuiChildFlags_None,
+			                  ImGuiWindowFlags_NoScrollbar);
+			DrawJoin(model, inner);
+			ImGui::EndChild();
 		} else {
 			ImGui::BeginChild("add", {inner, ImGui::GetContentRegionAvail().y - S(18)}, ImGuiChildFlags_None,
 			                  ImGuiWindowFlags_NoScrollbar);

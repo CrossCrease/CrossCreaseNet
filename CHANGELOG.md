@@ -4,6 +4,10 @@ Changes to the CrossCrease friends panel. Semantic versioning; the version is in
 
 ## Unreleased
 
+- "Join CrossCreaseNet": a player without a CrossCrease ID creates one (name and password) or
+  signs in right in the panel, in every game. Name and password go only to the ID service over
+  HTTPS; the PC keeps its ID in one file shared with the launcher and every game, and each game
+  links itself to it without asking again.
 - The repository is now `CrossCrease/CrossCreaseNet` (was `friends-panel`); games keep the
   submodule path `externals/friends-panel`.
 - The NHL 27 friends panel (Faceoff, `src/libs/crosscreaseSocial.cpp`) as a shared panel for every
