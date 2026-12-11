@@ -956,7 +956,7 @@ void Worker() {
 			if (!invited && g_model.id_name.empty() && Clock::now() - g_started > JOIN_INVITE) {
 				invited = true;
 				AddToast(g_model, {ToastKind::Info, "Join CrossCreaseNet",
-				                   "Press F3: one friends list for every CrossCrease game.", {}, {}, {}, TOAST_LONG, false});
+				                   "Press F3: chat with friends across every CrossCrease NHL game.", {}, {}, {}, TOAST_LONG, false});
 			}
 		}
 		Touch();
@@ -1430,8 +1430,8 @@ void DrawJoinCard(Model& model, float width) {
 	const float  pad   = S(12);
 	const bool   linking = model.linking;
 	const std::string body = linking ? "Linking this game to your CrossCrease ID " + model.id_name + "..."
-	                                 : "One friends list for every CrossCrease game. See who plays NHL 17, NHL 20 "
-	                                   "and NHL 27, chat and challenge them.";
+	                                 : "Chat with your friends across every CrossCrease NHL game: NHL 17, NHL 20 "
+	                                   "and NHL 27. One friends list everywhere: see where they play and challenge them.";
 	const float  text_w = width - pad * 2;
 	const float  body_h = Measure(S(13), body, text_w).y;
 	const float  height = pad + S(18) + S(6) + body_h + (linking ? 0.0f : S(10) + ImGui::GetFrameHeight()) + pad;

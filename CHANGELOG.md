@@ -4,6 +4,8 @@ Changes to the CrossCrease friends panel. Semantic versioning; the version is in
 
 ## Unreleased
 
+- The Join CrossCreaseNet card and its notice say that joining lets you chat with friends across every CrossCrease NHL game (NHL 17, NHL 20, NHL 27).
+
 - Every signed request to the ID service carries a random `rid`, so the service can refuse a copied (replayed) request.
 
 - CrossCreaseNet: the name hint says a CrossCrease name starts with a letter (the service already required it).
