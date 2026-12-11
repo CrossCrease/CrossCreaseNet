@@ -3,6 +3,9 @@
 One in-game friends panel for every [CrossCrease](https://github.com/CrossCrease) game: NHL 17,
 NHL 20, NHL 27 and every game after them use this same panel, with the same look and features.
 
+Repository: [CrossCrease/CrossCreaseNet](https://github.com/CrossCrease/CrossCreaseNet) (named
+`friends-panel` until 2026-12-11; games still check it out at `externals/friends-panel`).
+
 - Friends, with the game each one is running (NHL 17, NHL 20, NHL 27), the name they use there and
   where they are in it: main menu, Be A Pro, or an Online Versus match with the current score.
 - Friend requests and player search (by CrossCrease name or by a name used in any game).

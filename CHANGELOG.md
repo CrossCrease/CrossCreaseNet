@@ -4,6 +4,8 @@ Changes to the CrossCrease friends panel. Semantic versioning; the version is in
 
 ## Unreleased
 
+- The repository is now `CrossCrease/CrossCreaseNet` (was `friends-panel`); games keep the
+  submodule path `externals/friends-panel`.
 - The NHL 27 friends panel (Faceoff, `src/libs/crosscreaseSocial.cpp`) as a shared panel for every
   CrossCrease game: unchanged look and features (friends, requests, search, private chat, match and
   party chat, Online Versus challenges, notices), with the NHL 27 parts moved behind a `Host`
