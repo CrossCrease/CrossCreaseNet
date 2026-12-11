@@ -1551,6 +1551,23 @@ void DrawJoinCard(Model& model, float width) {
 	ImGui::Dummy({width, S(8)});
 }
 
+// Asks for the player list when it is older than `every` (or never loaded).
+void AskEveryone(Model& model, Clock::duration every, bool more = false) {
+	if (model.everyone_busy) return;
+	if (!more && Clock::now() - g_ui.everyone_asked < every) return;
+	g_ui.everyone_asked  = Clock::now();
+	model.everyone_busy  = true;
+	Queue({{"op", "everyone"}, {"more", more}});
+}
+
+// "5 online · 2 in NHL 27 · 40 players": the game's players on CrossCreaseNet.
+std::string EveryoneSummary(const Model& model) {
+	std::string text = std::to_string(model.everyone_online_total) + " online";
+	if (!g_host.game.empty()) text += " \xC2\xB7 " + std::to_string(model.everyone_in_game) + " in " + GameLabel(g_host.game);
+	text += " \xC2\xB7 " + std::to_string(model.everyone_registered) + (model.everyone_registered == 1 ? " player" : " players");
+	return text;
+}
+
 // "NHL 27 players · 5 online · 40 players": opens the player list (Add friends).
 void PlayersRow(Model& model, float width) {
 	AskEveryone(model, EVERYONE_COUNT);
@@ -1766,23 +1783,6 @@ void DrawChat(Model& model, float width, float height) {
 		}
 		g_ui.focus_input = true;
 	}
-}
-
-// Asks for the player list when it is older than `every` (or never loaded).
-void AskEveryone(Model& model, Clock::duration every, bool more = false) {
-	if (model.everyone_busy) return;
-	if (!more && Clock::now() - g_ui.everyone_asked < every) return;
-	g_ui.everyone_asked  = Clock::now();
-	model.everyone_busy  = true;
-	Queue({{"op", "everyone"}, {"more", more}});
-}
-
-// "5 online · 2 in NHL 27 · 40 players": the game's players on CrossCreaseNet.
-std::string EveryoneSummary(const Model& model) {
-	std::string text = std::to_string(model.everyone_online_total) + " online";
-	if (!g_host.game.empty()) text += " \xC2\xB7 " + std::to_string(model.everyone_in_game) + " in " + GameLabel(g_host.game);
-	text += " \xC2\xB7 " + std::to_string(model.everyone_registered) + (model.everyone_registered == 1 ? " player" : " players");
-	return text;
 }
 
 // Add / Accept / Cancel for a player who is not a friend yet; true when a request went out.
