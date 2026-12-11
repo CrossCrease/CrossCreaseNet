@@ -4,6 +4,7 @@ Changes to the CrossCrease friends panel. Semantic versioning; the version is in
 
 ## Unreleased
 
+- Your ID: the view's text and buttons no longer run under its scrollbar.
 - The Join CrossCreaseNet card and its notice say that joining lets you chat with friends across every CrossCrease NHL game (NHL 17, NHL 20, NHL 27).
 
 - Every signed request to the ID service carries a random `rid`, so the service can refuse a copied (replayed) request.
