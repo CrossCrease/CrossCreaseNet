@@ -11,6 +11,8 @@ Repository: [CrossCrease/CrossCreaseNet](https://github.com/CrossCrease/CrossCre
 - Friend requests and player search (by CrossCrease name or by a name used in any game).
 - Private chat, and the chat of the current match or party.
 - Online Versus challenges between friends in the same game and version.
+- Looking for a match: tell this game's CrossCreaseNet players you want to play Online Versus now,
+  and answer their posts with Play (also between players who are not friends).
 - Small notices for new messages, requests and challenges, clickable while the panel is closed.
 
 F3 opens and closes the panel in every game. While it is open, the mouse and keyboard go to the
@@ -56,12 +58,28 @@ Then give the panel a `Host` (see [include/crosscrease/friends_panel.h](include/
 The game calls `ProcessInput` and `Tick` from its event loop, and `AddFonts`, `FeedInput` and
 `Draw` from its ImGui frame. The request protocol is the CrossCrease ID service's player protocol
 (`state`, `send`, `search`, `request`, `respond`, `cancel_request`, `remove`, `block`,
-`challenge`, `challenge_respond`, `challenge_cancel`).
+`challenge`, `challenge_respond`, `challenge_cancel`, `look`, `look_stop`, `answer`).
 
 The game server must also accept `link` (`ticket`), answering a state request for a game account
 with no CrossCrease ID with `"notLinked": true` and `"account"` (that game account, which the ticket is
 made for) (404 when it has no friends of its own, or 200 with
 them, as NHL 27 does).
+
+## Looking for a match
+
+Under **Looking for a match** in the friends list a player posts that they want to play Online
+Versus now (**Look for a match**; with more than one mode: any mode or one mode only) and sees the
+posts of this game's other CrossCreaseNet players. A post also made in the CrossCrease launcher
+shows here too. **Play** on a post asks that player to play (`answer`); the poster gets the answer
+like a challenge ("wants to play", with Accept and Decline), also from players who are not friends.
+After Accept it is an ordinary accepted challenge: the game server pairs the two in Online Versus.
+Posts from another version of the game show "Other version" without Play. A new post shows a notice
+("is looking for a match", with **I'll play** and **Not now**), at most once per player every 30
+minutes, and not during a match. The panel renews the player's own post while the game runs; the
+ID service ends a post after a match starts, after **Stop**, or when its player has been offline
+for two minutes. Only posts of the panel's own game are shown, because only they can be answered
+from it. The game server passes `look`, `look_stop` and `answer` to the ID service like the other
+requests (NHL 27's server answers 409 for an account without a CrossCrease ID).
 
 ## Join CrossCreaseNet
 

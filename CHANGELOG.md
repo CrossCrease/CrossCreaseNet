@@ -4,6 +4,10 @@ Changes to the CrossCrease friends panel. Semantic versioning; the version is in
 
 ## Unreleased
 
+- Looking for a match (Online Versus): a section in the friends list with Look for a match (any mode or one mode),
+  your own post with Stop, and this game's posts with Play; answers arrive as "wants to play" with Accept and
+  Decline; a notice with I'll play / Not now for new posts (not during a match, once per player per 30 minutes);
+  your post is renewed while the game runs. Needs the ID service's `look`, `look_stop` and `answer`.
 - Player list: "NHL 27 players" on top of the friends list shows how many of the game's CrossCreaseNet players are online
   and opens the list of every player of the game (online now first, with game and place, then everyone by name, 50 at a
   time), each with Add. Straight from the ID service (`players` with `game`). Friends in the CrossCrease launcher now show

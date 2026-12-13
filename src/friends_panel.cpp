@@ -52,6 +52,11 @@ constexpr auto EVERYONE_OPEN  = std::chrono::seconds(10);
 constexpr auto EVERYONE_COUNT = std::chrono::seconds(30);
 constexpr size_t EVERYONE_PAGE = 50; // the ID service's page (PLAYERS_PAGE)
 constexpr size_t MAX_TOASTS   = 3;
+// Looking for a match: one notice per player who posts, at most every 30 minutes; the player's own
+// post is renewed while the game runs (the ID service ends it after 30 minutes without a renewal).
+constexpr auto LOOK_NOTICE_AGAIN = std::chrono::minutes(30);
+constexpr int  LOOK_RENEW_BELOW  = 20 * 60; // seconds left
+constexpr auto LOOK_RENEW_EVERY  = std::chrono::minutes(2);
 constexpr size_t MAX_MESSAGES = 200;
 constexpr size_t MAX_TEXT     = 240;
 constexpr auto   LINK_RETRY   = std::chrono::seconds(30); // after a failed automatic link
@@ -109,8 +114,18 @@ struct Listed {
 struct Challenge {
 	std::string id, peer, name, mode, state, peer_status, peer_mode;
 	bool        incoming = false;
+	bool        post     = false; // an answer to a "looking for a match" post (also between non-friends)
 	int         expires  = 0;
 	Clock::time_point seen;
+};
+
+// A player who is looking for a match (or the player's own post).
+struct LookPost {
+	std::string              id, name, game_name, game, version, activity, note, status;
+	std::vector<std::string> modes;    // empty: any mode
+	std::string              answered; // "pending" / "accepted": this player asked them to play
+	bool                     same_version = true, is_friend = false, is_public = true;
+	int                      age = 0;
 };
 
 struct Message {
@@ -120,7 +135,7 @@ struct Message {
 	bool        pending = false, sent = false, failed = false;
 };
 
-enum class ToastKind { Message, Room, Request, Challenge, Info };
+enum class ToastKind { Message, Room, Request, Challenge, Look, Info };
 
 struct Toast {
 	ToastKind         kind = ToastKind::Info;
@@ -141,6 +156,14 @@ struct Model {
 	std::vector<Player>    incoming, outgoing, search;
 	std::string            search_for; // the query the results belong to
 	std::vector<Challenge> challenges;
+	// Looking for a match: posts in this game, the player's own post, and whether they can post here.
+	std::vector<LookPost>  looking;
+	bool                   has_my_post = false;
+	LookPost               my_post;
+	int                    my_post_expires = 0;
+	Clock::time_point      my_post_seen;
+	bool                   can_look = false;
+	std::vector<std::string> look_modes;
 	std::string            conversation; // friend id, "room", or empty
 	std::vector<Message>   messages;
 	int64_t                cursor = 0;
@@ -340,11 +363,58 @@ bool StartIntoOnlineVersus(Model& model, const Challenge& c) {
 	return true;
 }
 
+LookPost ReadPost(const Json& item) {
+	LookPost p;
+	p.id        = Str(item, "id");
+	p.name      = Str(item, "name");
+	p.game_name = Str(item, "gameName");
+	p.game      = Str(item, "game");
+	p.version   = Str(item, "version");
+	p.activity  = Str(item, "activity");
+	p.note      = Str(item, "note");
+	p.status    = Str(item, "status");
+	p.answered  = Str(item, "answered");
+	p.is_friend = Bool(item, "friend");
+	p.same_version = !item.contains("sameVersion") || Bool(item, "sameVersion");
+	p.is_public = !item.contains("public") || Bool(item, "public");
+	p.age       = static_cast<int>(Int(item, "age"));
+	for (const auto& mode: item.value("modes", Json::array())) {
+		if (mode.is_string()) p.modes.push_back(mode.get<std::string>());
+	}
+	return p;
+}
+
+// The name a post shows: the one the player uses in this game when there is one.
+std::string PostName(const LookPost& p) {
+	return p.game_name.empty() ? p.name : p.game_name;
+}
+
+// "Online Versus · Competitive", "Online Versus · Any mode" (modes of this game).
+std::string LookModes(const LookPost& p) {
+	if (p.game != g_host.game || g_host.modes.size() <= 1) return "Online Versus";
+	if (p.modes.empty() || p.modes.size() >= g_host.modes.size()) return "Online Versus \xC2\xB7 Any mode";
+	std::string text;
+	for (const auto& mode: p.modes) text += (text.empty() ? "" : " or ") + ModeLabel(mode);
+	return "Online Versus \xC2\xB7 " + text;
+}
+
+std::string LookLine(const LookPost& p) {
+	return LookModes(p) + (p.note.empty() ? std::string() : " \xC2\xB7 " + p.note);
+}
+
+// Posts (or renews) the player's own "looking for a match" in this game.
+Json LookRequest(const std::vector<std::string>& modes, const std::string& note, bool is_public) {
+	return {{"op", "look"}, {"game", g_host.game}, {"activity", "versus"}, {"modes", modes}, {"note", note}, {"public", is_public}};
+}
+
 struct Seen {
 	bool                               first = true;
 	std::set<std::string>              requests;
 	std::map<std::string, std::string> challenges; // id -> state
 	std::map<std::string, int64_t>     last;       // friend id -> newest message id
+	std::set<std::string>              posts;      // players looking for a match in the last reply
+	std::map<std::string, Clock::time_point> post_noticed;
+	Clock::time_point                  renewed;
 	std::string                        room;
 	int64_t                            room_cursor = 0;
 };
@@ -412,14 +482,16 @@ void ApplyState(Model& model, Seen& seen, const Json& body, const std::string& a
 		c.peer_status = Str(item, "peerStatus");
 		c.peer_mode   = Str(item, "peerMode");
 		c.incoming    = Bool(item, "incoming");
+		c.post        = Bool(item, "post");
 		c.expires     = static_cast<int>(Int(item, "expires"));
 		c.seen        = Clock::now();
 		const auto previous = seen.challenges.find(c.id);
 		const std::string before = previous == seen.challenges.end() ? std::string() : previous->second;
 		if (c.state != before) {
 			const std::string mode = ModeLabel(c.mode);
-			if (c.incoming && c.state == "pending") {
-				AddToast(model, {ToastKind::Challenge, c.name + " challenges you", "Online Versus \xC2\xB7 " + mode, c.peer, c.id,
+				if (c.incoming && c.state == "pending") {
+				AddToast(model, {ToastKind::Challenge, c.post ? c.name + " wants to play" : c.name + " challenges you",
+				                 "Online Versus \xC2\xB7 " + mode + (c.post ? " \xC2\xB7 answered your post" : ""), c.peer, c.id,
 				                 {}, TOAST_SHORT, true});
 			} else if (!seen.first && c.state == "accepted" && before == "pending") {
 				if (!StartIntoOnlineVersus(model, c)) {
@@ -427,8 +499,11 @@ void ApplyState(Model& model, Seen& seen, const Json& body, const std::string& a
 					                 "Open Online Versus, pick a team, choose " + mode + " and search.", c.peer, {}, {},
 					                 TOAST_LONG, false});
 				}
-			} else if (!seen.first && !c.incoming && c.state == "declined") {
-				AddToast(model, {ToastKind::Info, c.name + " declined", "Your challenge was declined.", c.peer, {}, {},
+				} else if (!seen.first && !c.incoming && c.state == "declined") {
+				AddToast(model, {ToastKind::Info, c.name + " declined", c.post ? "They cannot play right now." : "Your challenge was declined.",
+				                 c.peer, {}, {}, TOAST_SHORT, false});
+			} else if (!seen.first && !c.incoming && c.state == "taken") {
+				AddToast(model, {ToastKind::Info, c.name + " found a match", "They are playing someone else.", c.peer, {}, {},
 				                 TOAST_SHORT, false});
 			} else if (!seen.first && c.state == "matched") {
 				AddToast(model, {ToastKind::Info, "Match found", "You play " + c.name + ". Have fun!", c.peer, {}, {},
@@ -447,6 +522,56 @@ void ApplyState(Model& model, Seen& seen, const Json& body, const std::string& a
 		                            [&](const Challenge& x) { return x.id == t.challenge; });
 		return c == model.challenges.end() || c->state != "pending";
 	});
+
+	// Looking for a match: the posts of this game's players (the only ones this panel can answer).
+	model.looking.clear();
+	std::set<std::string> posts;
+	for (const auto& item: body.value("looking", Json::array())) {
+		if (!item.is_object()) continue;
+		LookPost p = ReadPost(item);
+		if (p.game != g_host.game || p.id.empty()) continue;
+		if (!seen.first && !seen.posts.contains(p.id) && p.same_version && p.answered.empty() && model.self_status != "match") {
+			auto& noticed = seen.post_noticed[p.id];
+			if (noticed == Clock::time_point {} || Clock::now() - noticed > LOOK_NOTICE_AGAIN) {
+				noticed = Clock::now();
+				AddToast(model, {ToastKind::Look, PostName(p) + " is looking for a match", LookLine(p), p.id, {}, {}, TOAST_LONG, false});
+			}
+		}
+		posts.insert(p.id);
+		model.looking.push_back(std::move(p));
+	}
+	seen.posts = std::move(posts);
+	std::erase_if(model.toasts, [&](const Toast& t) {
+		if (t.kind != ToastKind::Look) return false;
+		const auto p = std::find_if(model.looking.begin(), model.looking.end(), [&](const LookPost& x) { return x.id == t.peer; });
+		return p == model.looking.end() || !p->answered.empty();
+	});
+	{
+		const Json& mine = body.contains("myPost") ? body["myPost"] : Json();
+		model.has_my_post = mine.is_object();
+		if (model.has_my_post) {
+			model.my_post         = ReadPost(mine);
+			model.my_post_expires = static_cast<int>(Int(mine, "expires"));
+			model.my_post_seen    = Clock::now();
+			// Keep the post up while the player is here; only this game's own post can be renewed here.
+			if (model.my_post.game == g_host.game && model.my_post_expires < LOOK_RENEW_BELOW &&
+			    Clock::now() - seen.renewed > LOOK_RENEW_EVERY) {
+				seen.renewed = Clock::now();
+				Queue(LookRequest(model.my_post.modes, model.my_post.note, model.my_post.is_public));
+			}
+		}
+	}
+	model.can_look = false;
+	model.look_modes.clear();
+	for (const auto& item: body.value("lookGames", Json::array())) {
+		if (!item.is_object() || Str(item, "game") != g_host.game) continue;
+		for (const auto& activity: item.value("activities", Json::array())) {
+			if (activity == "versus") model.can_look = true;
+		}
+		for (const auto& mode: item.value("modes", Json::array())) {
+			if (mode.is_string()) model.look_modes.push_back(mode.get<std::string>());
+		}
+	}
 
 	// The open conversation (only if it is still the one this reply was asked for).
 	if (!asked_peer.empty() && asked_peer == model.conversation && Str(body, "peer") == asked_peer) {
@@ -991,6 +1116,10 @@ void Worker() {
 				Notice(g_model, reply.status == 0 ? "The server cannot be reached." : Str(reply.body, "error"));
 			} else if (op == "request" && reply.status == 200) {
 				Notice(g_model, Bool(reply.body, "friends") ? "You are now friends." : "Friend request sent.");
+			} else if (op == "answer" && reply.status == 200) {
+				Notice(g_model, "Asked to play. Waiting for an answer.");
+			} else if (op == "look_stop" && reply.status == 200) {
+				Notice(g_model, "You are no longer looking for a match.");
 			}
 			Touch();
 		}
@@ -1380,8 +1509,13 @@ void DrawChallengeCard(Model& model, float width) {
 	const std::string mode = ModeLabel(c.mode);
 	std::string title, line;
 	if (c.state == "pending") {
-		title = c.incoming ? c.name + " challenges you" : "Challenge sent to " + c.name;
-		line  = "Online Versus \xC2\xB7 " + mode + " \xC2\xB7 " + Clock2(Remaining(c));
+		if (c.post) {
+			title = c.incoming ? c.name + " wants to play" : "You asked " + c.name + " to play";
+			line  = (c.incoming ? "Answered your post \xC2\xB7 " : "Online Versus \xC2\xB7 ") + mode + " \xC2\xB7 " + Clock2(Remaining(c));
+		} else {
+			title = c.incoming ? c.name + " challenges you" : "Challenge sent to " + c.name;
+			line  = "Online Versus \xC2\xB7 " + mode + " \xC2\xB7 " + Clock2(Remaining(c));
+		}
 	} else {
 		title = "You vs " + c.name + " \xC2\xB7 " + mode;
 		if (c.peer_status == "searching" && c.peer_mode == c.mode) {
@@ -1411,7 +1545,7 @@ void DrawChallengeCard(Model& model, float width) {
 		ImGui::SameLine();
 		if (Button("Decline")) Queue({{"op", "challenge_respond"}, {"id", c.id}, {"accept", false}});
 	} else {
-		if (Button(c.state == "pending" ? "Cancel challenge" : "Cancel")) Queue({{"op", "challenge_cancel"}, {"id", c.id}});
+		if (Button(c.state == "pending" && !c.post ? "Cancel challenge" : "Cancel")) Queue({{"op", "challenge_cancel"}, {"id", c.id}});
 	}
 	ImGui::PopID();
 	ImGui::SetCursorScreenPos({start.x, start.y + height + S(8)});
@@ -1596,10 +1730,155 @@ void PlayersRow(Model& model, float width) {
 	ImGui::Dummy({0, S(6)});
 }
 
+// "I'll play" on a post: straight away when only one mode fits, else the mode choice under the button.
+void AnswerPost(const LookPost& p) {
+	std::vector<std::string> modes = p.modes;
+	if (modes.empty()) {
+		for (const auto& [id, label]: g_host.modes) modes.push_back(id);
+	}
+	if (modes.size() <= 1) {
+		Json request = {{"op", "answer"}, {"peer", p.id}};
+		if (!modes.empty()) request["mode"] = modes.front();
+		Queue(std::move(request));
+		return;
+	}
+	g_ui.mode_anchor = {ImGui::GetItemRectMax().x, ImGui::GetItemRectMax().y + S(2)};
+	ImGui::OpenPopup("answer-mode");
+}
+
+void AnswerModeMenu(const LookPost& p) {
+	ImGui::SetNextWindowPos(g_ui.mode_anchor, ImGuiCond_Appearing, {1.0f, 0.0f});
+	if (!ImGui::BeginPopup("answer-mode")) return;
+	ImGui::TextColored(Vec(COL_MUTED), "Play %s", PostName(p).c_str());
+	for (const auto& [id, label]: g_host.modes) {
+		if (!p.modes.empty() && std::find(p.modes.begin(), p.modes.end(), id) == p.modes.end()) continue;
+		if (ImGui::MenuItem(label.c_str())) Queue({{"op", "answer"}, {"peer", p.id}, {"mode", id}});
+	}
+	ImGui::EndPopup();
+}
+
+// One row of the looking section: a dot, a title and a line, and something on the right.
+// Returns the right edge left for the text.
+float LookRowFrame(ImVec2 start, float width, float height, bool mine) {
+	auto* draw = ImGui::GetWindowDrawList();
+	draw->AddRectFilled(start, {start.x + width, start.y + height}, mine ? Rgba(140, 192, 242, 28) : COL_SURFACE, S(8));
+	draw->AddCircleFilled({start.x + S(14), start.y + height / 2}, S(4.5f), COL_CREASE);
+	return start.x + width - S(8);
+}
+
+void PostRow(Model& model, const LookPost& p, float width) {
+	ImGui::PushID(("post-" + p.id).c_str());
+	auto*        draw   = ImGui::GetWindowDrawList();
+	const ImVec2 start  = ImGui::GetCursorScreenPos();
+	const float  height = S(40);
+	float        right  = LookRowFrame(start, width, height, false);
+	const float  button_h = S(22);
+	std::string  state;
+	ImU32        state_colour = COL_MUTED;
+	if (p.answered == "pending") {
+		state = "Asked";
+	} else if (p.answered == "accepted") {
+		state        = "Match on";
+		state_colour = COL_CREASE;
+	} else if (!p.same_version) {
+		state = "Other version";
+	} else if (model.self_status != "match") {
+		const float play_w = S(46);
+		ImGui::SetCursorScreenPos({right - play_w, start.y + (height - button_h) / 2});
+		ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, {S(4), S(2)});
+		if (Button("Play", true, false, play_w)) AnswerPost(p);
+		ImGui::PopStyleVar();
+		if (ImGui::IsItemHovered()) ImGui::SetTooltip("Ask %s to play", PostName(p).c_str());
+		right -= play_w + S(6);
+	}
+	if (!state.empty()) {
+		const float w = Measure(S(12), state).x;
+		Text(draw, S(12), {right - w, start.y + (height - S(12)) / 2 - S(1)}, state_colour, state);
+		right -= w + S(8);
+	}
+	const float  text_x = start.x + S(28);
+	const float  text_w = right - text_x;
+	const int    minutes = std::max(0, p.age) / 60;
+	const std::string name = PostName(p) + (p.is_friend ? " \xC2\xB7 friend" : "");
+	const std::string sub  = LookLine(p) + " \xC2\xB7 " + (minutes < 1 ? std::string("now") : std::to_string(minutes) + " min");
+	Text(draw, S(14.5f), {text_x, start.y + S(5)}, p.same_version ? COL_TEXT : COL_MUTED, Fit(S(14.5f), name, text_w));
+	Text(draw, S(12), {text_x, start.y + S(22)}, COL_MUTED, Fit(S(12), sub, text_w));
+	AnswerModeMenu(p);
+	ImGui::SetCursorScreenPos({start.x, start.y + height + S(4)});
+	ImGui::Dummy({0, 0});
+	ImGui::PopID();
+}
+
+// Looking for a match: the player's own post (or the button to post one) and the posts of this
+// game's players, each with Play ("I'll play"). Online Versus only for now.
+void DrawLooking(Model& model, float width) {
+	if (model.not_linked || (!model.can_look && model.looking.empty() && !model.has_my_post)) return;
+	const std::string label = model.looking.empty() ? std::string("Looking for a match")
+	                                                : "Looking for a match \xC2\xB7 " + std::to_string(model.looking.size());
+	SectionLabel(label.c_str());
+	if (model.has_my_post) {
+		ImGui::PushID("my-post");
+		const LookPost& p      = model.my_post;
+		auto*           draw   = ImGui::GetWindowDrawList();
+		const ImVec2    start  = ImGui::GetCursorScreenPos();
+		const float     height = S(40);
+		float           right  = LookRowFrame(start, width, height, true);
+		const float     stop_w = S(46), button_h = S(22);
+		ImGui::SetCursorScreenPos({right - stop_w, start.y + (height - button_h) / 2});
+		ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, {S(4), S(2)});
+		if (Button("Stop", false, false, stop_w)) Queue({{"op", "look_stop"}});
+		ImGui::PopStyleVar();
+		if (ImGui::IsItemHovered()) ImGui::SetTooltip("Stop looking for a match");
+		right -= stop_w + S(6);
+		const int elapsed = static_cast<int>(std::chrono::duration_cast<std::chrono::seconds>(Clock::now() - model.my_post_seen).count());
+		const int left    = std::max(0, model.my_post_expires - elapsed);
+		const std::string where = p.game == g_host.game ? std::string() : GameLabel(p.game) + " \xC2\xB7 ";
+		const std::string sub   = where + LookModes(p) + " \xC2\xB7 " + std::to_string(std::max(1, (left + 59) / 60)) + " min left";
+		const float text_x = start.x + S(28), text_w = right - text_x;
+		Text(draw, S(14.5f), {text_x, start.y + S(5)}, COL_TEXT, Fit(S(14.5f), "You are looking for a match", text_w));
+		Text(draw, S(12), {text_x, start.y + S(22)}, COL_MUTED, Fit(S(12), sub, text_w));
+		ImGui::SetCursorScreenPos({start.x, start.y + height + S(4)});
+		ImGui::Dummy({0, 0});
+		ImGui::PopID();
+	} else if (model.can_look) {
+		if (Button("Look for a match", false, false, width)) {
+			if (model.look_modes.size() > 1) {
+				g_ui.mode_anchor = {ImGui::GetItemRectMax().x, ImGui::GetItemRectMax().y + S(2)};
+				ImGui::OpenPopup("look-mode");
+			} else {
+				Queue(LookRequest(model.look_modes, "", true));
+			}
+		}
+		if (ImGui::IsItemHovered()) {
+			ImGui::SetTooltip("Tell %s players on CrossCreaseNet that you want to play Online Versus now", GameLabel(g_host.game).c_str());
+		}
+		ImGui::SetNextWindowPos(g_ui.mode_anchor, ImGuiCond_Appearing, {1.0f, 0.0f});
+		if (ImGui::BeginPopup("look-mode")) {
+			ImGui::TextColored(Vec(COL_MUTED), "Look for a match");
+			if (ImGui::MenuItem("Any mode")) Queue(LookRequest({}, "", true));
+			for (const auto& mode: model.look_modes) {
+				const std::string item = ModeLabel(mode) + " only";
+				if (ImGui::MenuItem(item.c_str())) Queue(LookRequest({mode}, "", true));
+			}
+			ImGui::EndPopup();
+		}
+	}
+	for (const auto& p: model.looking) PostRow(model, p, width);
+	if (model.looking.empty()) {
+		ImGui::PushStyleColor(ImGuiCol_Text, Vec(COL_MUTED));
+		ImGui::PushFont(nullptr, Px(S(12)));
+		ImGui::TextUnformatted("Nobody else is looking right now.");
+		ImGui::PopFont();
+		ImGui::PopStyleColor();
+	}
+	ImGui::Dummy({0, S(4)});
+}
+
 void DrawList(Model& model, float width) {
 	if (model.not_linked) DrawJoinCard(model, width);
 	if (!model.not_linked) PlayersRow(model, width);
 	DrawChallengeCard(model, width);
+	DrawLooking(model, width);
 	if (!model.room_id.empty()) {
 		ImGui::PushID("room");
 		auto*        draw   = ImGui::GetWindowDrawList();
@@ -2497,7 +2776,8 @@ std::vector<ImVec4> DrawToasts(Model& model, float width, float top) {
 		const float  age     = std::chrono::duration<float>(now - t.born).count();
 		const float  left    = std::chrono::duration<float>(t.life).count() - age;
 		const float  alpha   = t.sticky ? std::min(1.0f, age * 5) : std::clamp(std::min(age * 5, left * 2), 0.0f, 1.0f);
-		const bool   buttons = t.kind == ToastKind::Request || t.kind == ToastKind::Challenge;
+		const bool   buttons = t.kind == ToastKind::Request || t.kind == ToastKind::Challenge || t.kind == ToastKind::Look;
+		const bool   strong  = t.kind == ToastKind::Challenge || t.kind == ToastKind::Look;
 		const float  wrap    = toast_w - pad * 2;
 		const float  body_h  = std::min(Measure(S(12.5f), t.body, wrap).y, S(12.5f) * 2.6f);
 		const float  height  = pad + S(17) + body_h + (buttons ? S(32) : 0.0f) + pad;
@@ -2513,15 +2793,14 @@ std::vector<ImVec4> DrawToasts(Model& model, float width, float top) {
 		ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, {S(9), S(4)});
 		ImGui::PushStyleVar(ImGuiStyleVar_Alpha, alpha);
 		ImGui::PushStyleColor(ImGuiCol_WindowBg, Vec(COL_PANEL));
-		ImGui::PushStyleColor(ImGuiCol_Border, Vec(t.kind == ToastKind::Challenge ? Rgba(140, 192, 242, 110)
-		                                                                          : Rgba(255, 255, 255, 20)));
+		ImGui::PushStyleColor(ImGuiCol_Border, Vec(strong ? Rgba(140, 192, 242, 110) : Rgba(255, 255, 255, 20)));
 		const std::string name = "##crosscrease-notice" + std::to_string(index);
 		ImGui::Begin(name.c_str(), nullptr,
 		             ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
 		                 ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav);
 		ImGui::PushFont(nullptr, Px(S(13)));
 		auto*       draw   = ImGui::GetWindowDrawList();
-		const ImU32 accent = t.kind == ToastKind::Challenge ? COL_CREASE : t.kind == ToastKind::Request ? COL_WORKS : COL_MUTED;
+		const ImU32 accent = strong ? COL_CREASE : t.kind == ToastKind::Request ? COL_WORKS : COL_MUTED;
 		draw->AddCircleFilled({a.x + pad + S(3), a.y + pad + S(7.5f)}, S(3.5f), accent);
 		Text(draw, S(14), {a.x + pad + S(12), a.y + pad}, COL_TEXT, Fit(S(14), t.title, wrap - S(12)));
 		draw->PushClipRect({a.x, a.y}, {b.x, a.y + pad + S(17) + body_h}, true);
@@ -2534,6 +2813,8 @@ std::vector<ImVec4> DrawToasts(Model& model, float width, float top) {
 			const auto answer = [&](bool accept) {
 				if (t.kind == ToastKind::Request) {
 					Queue({{"op", "respond"}, {"peer", t.peer}, {"accept", accept}});
+				} else if (t.kind == ToastKind::Look) {
+					if (accept) Queue({{"op", "answer"}, {"peer", t.peer}}); // the post's first mode; "Not now" only closes
 				} else {
 					Queue({{"op", "challenge_respond"}, {"id", t.challenge}, {"accept", accept}});
 				}
@@ -2541,9 +2822,9 @@ std::vector<ImVec4> DrawToasts(Model& model, float width, float top) {
 				t.life   = std::chrono::duration_cast<Clock::duration>(now - t.born);
 				handled  = true;
 			};
-			if (Button("Accept", true)) answer(true);
+			if (Button(t.kind == ToastKind::Look ? "I'll play" : "Accept", true)) answer(true);
 			ImGui::SameLine();
-			if (Button("Decline")) answer(false);
+			if (Button(t.kind == ToastKind::Look ? "Not now" : "Decline")) answer(false);
 		}
 		ImGui::SetCursorPos({0, 0});
 		const float open_h = buttons ? height - pad - ImGui::GetFrameHeight() - S(4) : height;
