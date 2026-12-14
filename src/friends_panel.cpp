@@ -98,6 +98,7 @@ struct Friend {
 	std::string where;                    // where they are in it, as text (empty: unknown)
 	int         unread = 0;
 	LastMessage last;
+	std::string relation; // players who are not friends (chats in "others"): none, sent, received
 };
 
 struct Player {
@@ -153,6 +154,11 @@ struct Model {
 	std::string            self_id, self_name, self_status;
 	std::string            self_game, self_version; // the game this ID is running right now
 	std::vector<Friend>    friends;
+	// Chats with players who are not friends (the ID service's "others"), newest first.
+	std::vector<Friend>    others;
+	// Players who are not friends may message this player (has_open_chat: the service sent the setting).
+	bool                   has_open_chat = false, open_chat = true;
+	bool                   chat_setting_busy = false;
 	std::vector<Player>    incoming, outgoing, search;
 	std::string            search_for; // the query the results belong to
 	std::vector<Challenge> challenges;
@@ -164,7 +170,10 @@ struct Model {
 	Clock::time_point      my_post_seen;
 	bool                   can_look = false;
 	std::vector<std::string> look_modes;
-	std::string            conversation; // friend id, "room", or empty
+	std::string            conversation; // a player's CrossCrease ID, "room", or empty
+	std::string            chat_name;    // the name of a conversation's player who is neither friend nor chat yet
+	bool                   peer_can_send = true; // the service allows "send" to the open conversation
+	bool                   peer_known    = false; // peer_can_send came from the service
 	std::vector<Message>   messages;
 	int64_t                cursor = 0;
 	std::string            room_id, room_label;
@@ -430,32 +439,40 @@ void ApplyState(Model& model, Seen& seen, const Json& body, const std::string& a
 		const Json self    = body.value("self", Json::object());
 		model.has_password = !self.contains("hasPassword") || !self["hasPassword"].is_boolean() || self["hasPassword"].get<bool>();
 		model.self_discord = Str(self, "discord");
+		model.has_open_chat = self.contains("openChat") && self["openChat"].is_boolean();
+		if (model.has_open_chat && !model.chat_setting_busy) model.open_chat = self["openChat"].get<bool>();
 	}
 
-	std::vector<Friend> friends;
-	for (const auto& item: body.value("friends", Json::array())) {
-		if (!item.is_object()) continue;
-		Friend f;
-		f.id     = Str(item, "id");
-		f.name   = Str(item, "name");
-		f.status = Str(item, "status");
-		f.mode   = Str(item, "mode");
-		f.game      = Str(item, "game");
-		f.game_name = Str(item, "gameName");
-		f.version   = Str(item, "version");
-		f.where     = WhereText(item.value("where", Json()));
-		f.unread = static_cast<int>(Int(item, "unread"));
-		if (item.contains("last") && item["last"].is_object()) {
-			f.last = {Int(item["last"], "id"), Bool(item["last"], "mine"), Str(item["last"], "text")};
+	// Friends and the chats with other players: the same fields, and a toast for each new message.
+	auto contacts = [&](const char* key) {
+		std::vector<Friend> friends;
+		for (const auto& item: body.value(key, Json::array())) {
+			if (!item.is_object()) continue;
+			Friend f;
+			f.relation = Str(item, "relation");
+			f.id     = Str(item, "id");
+			f.name   = Str(item, "name");
+			f.status = Str(item, "status");
+			f.mode   = Str(item, "mode");
+			f.game      = Str(item, "game");
+			f.game_name = Str(item, "gameName");
+			f.version   = Str(item, "version");
+			f.where     = WhereText(item.value("where", Json()));
+			f.unread = static_cast<int>(Int(item, "unread"));
+			if (item.contains("last") && item["last"].is_object()) {
+				f.last = {Int(item["last"], "id"), Bool(item["last"], "mine"), Str(item["last"], "text")};
+			}
+			const bool watching = open && model.conversation == f.id;
+			if (!seen.first && !f.last.mine && f.last.id > seen.last[f.id] && !watching) {
+				AddToast(model, {ToastKind::Message, f.name, f.last.text, f.id, {}, {}, TOAST_SHORT, false});
+			}
+			seen.last[f.id] = f.last.id;
+			friends.push_back(std::move(f));
 		}
-		const bool watching = open && model.conversation == f.id;
-		if (!seen.first && !f.last.mine && f.last.id > seen.last[f.id] && !watching) {
-			AddToast(model, {ToastKind::Message, f.name, f.last.text, f.id, {}, {}, TOAST_SHORT, false});
-		}
-		seen.last[f.id] = f.last.id;
-		friends.push_back(std::move(f));
-	}
-	model.friends = std::move(friends);
+		return friends;
+	};
+	model.friends = contacts("friends");
+	model.others  = contacts("others");
 
 	model.incoming = Players(body.value("incoming", Json::array()));
 	model.outgoing = Players(body.value("outgoing", Json::array()));
@@ -583,6 +600,12 @@ void ApplyState(Model& model, Seen& seen, const Json& body, const std::string& a
 			model.messages.push_back({id, Bool(item, "mine"), {}, Str(item, "text"), {}, false, false, false});
 		}
 		model.cursor = std::max(model.cursor, Int(body, "cursor"));
+		// An older service sends no peerCanSend and only allows friends.
+		model.peer_known    = true;
+		model.peer_can_send = body.contains("peerCanSend") && body["peerCanSend"].is_boolean()
+		                          ? body["peerCanSend"].get<bool>()
+		                          : std::any_of(model.friends.begin(), model.friends.end(),
+		                                        [&](const Friend& f) { return f.id == asked_peer; });
 		if (model.messages.size() > MAX_MESSAGES) {
 			model.messages.erase(model.messages.begin(), model.messages.end() - MAX_MESSAGES);
 		}
@@ -1048,6 +1071,27 @@ void Worker() {
 			action = Json();
 			continue;
 		}
+		if (local_op == "id_chat_settings") {
+			// Straight to the ID service with this PC's ID (NHL 27's server passes only the friends ops it
+			// knows); without the ID file, through the game server like every other request.
+			const bool open    = action.value("open", true);
+			const Json data    = {{"op", "chat_settings"}, {"open", open}};
+			const auto account = IdAccount::Load();
+			const Reply reply  = account && CanReachIdService() ? IdService(IdAccount::SignedRequest(*account, data)) : Post(data);
+			std::lock_guard lock(g_mutex);
+			g_model.chat_setting_busy = false;
+			if (reply.status == 200) {
+				g_model.open_chat    = open;
+				g_model.account_done = open ? "Players who are not your friends can message you."
+				                            : "Only your friends can message you now.";
+				g_model.account_error.clear();
+			} else {
+				g_model.account_error = FailText(reply);
+			}
+			PollSoon();
+			Touch();
+			continue;
+		}
 		if (local_op == "everyone") {
 			FetchEveryone(action.value("more", false));
 			continue;
@@ -1425,12 +1469,15 @@ bool IconButton(const char* id, Icon icon) {
 	return pressed;
 }
 
-void OpenChat(Model& model, const std::string& peer) {
+void OpenChat(Model& model, const std::string& peer, const std::string& name = {}) {
 	if (model.conversation != peer) {
-		model.conversation = peer;
+		model.conversation  = peer;
 		model.messages.clear();
-		model.cursor = 0;
+		model.cursor        = 0;
+		model.peer_known    = false;
+		model.peer_can_send = true;
 	}
+	if (!name.empty()) model.chat_name = name;
 	if (peer == "room") model.room_unread = 0;
 	g_ui.chat_peer      = peer;
 	g_ui.view           = View::Chat;
@@ -1552,11 +1599,23 @@ void DrawChallengeCard(Model& model, float width) {
 	ImGui::Dummy({0, 0});
 }
 
-void FriendMenu(Model& model, const Friend& f) {
+void FriendMenu(Model& model, const Friend& f, bool is_friend = true) {
 	if (!ImGui::BeginPopup("friend-menu")) return;
 	ImGui::TextColored(Vec(COL_MUTED), "%s", f.name.c_str());
 	ImGui::Separator();
 	if (ImGui::MenuItem("Message")) OpenChat(model, f.id);
+	if (!is_friend) {
+		// A chat with a player who is not a friend.
+		if (f.relation == "sent") {
+			if (ImGui::MenuItem("Cancel friend request")) Queue({{"op", "cancel_request"}, {"peer", f.id}});
+		} else if (ImGui::MenuItem(f.relation == "received" ? "Accept friend request" : "Add friend")) {
+			Queue({{"op", "request"}, {"peer", f.id}});
+		}
+		ImGui::Separator();
+		if (ImGui::MenuItem("Block")) Queue({{"op", "block"}, {"peer", f.id}});
+		ImGui::EndPopup();
+		return;
+	}
 	const bool can_play = CanPlay(model, f);
 	for (const auto& [id, label]: g_host.modes) {
 		const std::string item = g_host.modes.size() == 1 ? std::string("Challenge to Online Versus") : "Challenge \xC2\xB7 " + label;
@@ -1569,7 +1628,7 @@ void FriendMenu(Model& model, const Friend& f) {
 }
 
 // One friend row: status dot, name, what they are doing, unread count; hover shows Chat and VS.
-void FriendRow(Model& model, const Friend& f, float width) {
+void FriendRow(Model& model, const Friend& f, float width, bool is_friend = true) {
 	ImGui::PushID(f.id.c_str());
 	auto*        draw   = ImGui::GetWindowDrawList();
 	const ImVec2 start  = ImGui::GetCursorScreenPos();
@@ -1595,7 +1654,7 @@ void FriendRow(Model& model, const Friend& f, float width) {
 	bool action_used = false;
 	if (hovered) {
 		const float button_h = S(22), vs_w = S(30), chat_w = S(38);
-		const bool  can_play = CanPlay(model, f);
+		const bool  can_play = is_friend && CanPlay(model, f);
 		if (can_play) {
 			ImGui::SetCursorScreenPos({right - vs_w, start.y + (height - button_h) / 2});
 			ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, {S(4), S(2)});
@@ -1626,10 +1685,12 @@ void FriendRow(Model& model, const Friend& f, float width) {
 	}
 	const float name_w = right - text_x;
 	Text(draw, S(14.5f), {text_x, start.y + S(5)}, Online(f) ? COL_TEXT : COL_MUTED, Fit(S(14.5f), f.name, name_w));
-	const std::string sub = f.unread > 0 && !f.last.mine && !f.last.text.empty() ? f.last.text : StatusText(f);
+	const std::string sub = f.unread > 0 && !f.last.mine && !f.last.text.empty() ? f.last.text
+	                        : !is_friend && !f.last.text.empty()           ? (f.last.mine ? "You: " : "") + f.last.text
+	                                                                       : StatusText(f);
 	Text(draw, S(12), {text_x, start.y + S(22)}, f.unread > 0 ? COL_TEXT : COL_MUTED, Fit(S(12), sub, name_w));
-	ModeMenu(f);
-	FriendMenu(model, f);
+	if (is_friend) ModeMenu(f);
+	FriendMenu(model, f, is_friend);
 	if (clicked && !action_used) OpenChat(model, f.id);
 	ImGui::SetCursorScreenPos({start.x, start.y + height});
 	ImGui::Dummy({0, 0});
@@ -1913,6 +1974,13 @@ void DrawList(Model& model, float width) {
 			ImGui::PopID();
 		}
 	}
+	if (!model.others.empty()) {
+		// Chats with players who are not friends (a friend's chat is on their own row).
+		SectionLabel(("Messages \xC2\xB7 " + std::to_string(model.others.size())).c_str());
+		ImGui::PushID("others");
+		for (const auto& f: model.others) FriendRow(model, f, width, false);
+		ImGui::PopID();
+	}
 	std::vector<const Friend*> online, offline;
 	for (const auto& f: model.friends) (Online(f) ? online : offline).push_back(&f);
 	if (model.friends.empty() && model.not_linked) return;
@@ -1974,12 +2042,25 @@ void DrawBubbles(const std::vector<Message>& messages, float width, const std::s
 
 void DrawChat(Model& model, float width, float height) {
 	const bool room = model.conversation == "room";
-	const auto f    = std::find_if(model.friends.begin(), model.friends.end(),
-	                               [&](const Friend& x) { return x.id == model.conversation; });
-	if (!room && f == model.friends.end()) {
+	// The player: a friend, a chat with a player who is not a friend, or a player opened from the
+	// player list (any player on CrossCreaseNet who is not blocked).
+	const auto by_id     = [&](const Friend& x) { return x.id == model.conversation; };
+	const auto friend_it = std::find_if(model.friends.begin(), model.friends.end(), by_id);
+	const bool is_friend = friend_it != model.friends.end();
+	Friend     peer;
+	if (is_friend) {
+		peer = *friend_it;
+	} else if (const auto other = std::find_if(model.others.begin(), model.others.end(), by_id); other != model.others.end()) {
+		peer = *other;
+	} else {
+		peer.id   = model.conversation;
+		peer.name = model.chat_name;
+	}
+	if (!room && (peer.id.empty() || peer.name.empty())) {
 		Back(model);
 		return;
 	}
+	const Friend* f = &peer;
 	// Header: back, name and status, challenge.
 	auto*        draw  = ImGui::GetWindowDrawList();
 	const ImVec2 line  = ImGui::GetCursorScreenPos();
@@ -1993,7 +2074,7 @@ void DrawChat(Model& model, float width, float height) {
 	const std::string title = room ? model.room_label + " chat" : f->name;
 	const std::string sub   = room ? "Everyone in this " + std::string(model.room_label == "Match" ? "match" : "party")
 	                               : StatusText(*f);
-	const bool  can_play = !room && CanPlay(model, *f);
+	const bool  can_play = !room && is_friend && CanPlay(model, *f);
 	const float text_x   = line.x + S(30);
 	const float title_w  = width - S(30) - (can_play ? S(42) : 0.0f);
 	Text(draw, S(14.5f), {text_x, line.y + S(1)}, COL_TEXT, Fit(S(14.5f), title, title_w));
@@ -2027,8 +2108,16 @@ void DrawChat(Model& model, float width, float height) {
 	}
 	ImGui::EndChild();
 
-	// Input.
+	// Input (locked when the player takes messages from friends only).
 	ImGui::Dummy({0, S(2)});
+	if (!room && model.peer_known && !model.peer_can_send) {
+		ImGui::PushStyleColor(ImGuiCol_Text, Vec(COL_MUTED));
+		ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + width);
+		ImGui::TextUnformatted((f->name + " only takes messages from friends. Add them as a friend to write.").c_str());
+		ImGui::PopTextWrapPos();
+		ImGui::PopStyleColor();
+		return;
+	}
 	ImGui::SetNextItemWidth(width);
 	if (g_ui.focus_input) {
 		ImGui::SetKeyboardFocusHere();
@@ -2084,6 +2173,13 @@ void ListedRow(Model& model, const Listed& p, float width) {
 	auto*        draw     = ImGui::GetWindowDrawList();
 	const ImVec2 start    = ImGui::GetCursorScreenPos();
 	const float  height   = S(40);
+	// A click opens the chat with them (they may take messages from friends only: the chat says so).
+	ImGui::SetNextItemAllowOverlap(); // Add sits on top of the row
+	if (ImGui::InvisibleButton("row", {width, height})) OpenChat(model, p.id, p.name);
+	if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenOverlappedByItem)) {
+		draw->AddRectFilled(start, {start.x + width, start.y + height}, COL_HOVER, S(8));
+	}
+	ImGui::SetCursorScreenPos(start);
 	const float  button_w = S(70), button_h = ImGui::GetFrameHeight();
 	const bool   online   = !p.status.empty();
 	const ImVec2 dot {start.x + S(14), start.y + height / 2};
@@ -2542,6 +2638,25 @@ void DrawAccount(Model& model, float width) {
 	ImGui::TextUnformatted(model.self_name.c_str());
 	ImGui::PopFont();
 	ImGui::Dummy({0, S(4)});
+	if (model.has_open_chat) {
+		// Messages from players who are not friends (on by default); saved on the ID service at once.
+		Heading("Messages");
+		bool open = model.open_chat;
+		if (model.chat_setting_busy) ImGui::BeginDisabled();
+		ImGui::PushStyleColor(ImGuiCol_FrameBg, Vec(COL_SURFACE));
+		ImGui::PushStyleColor(ImGuiCol_CheckMark, Vec(COL_CREASE));
+		if (ImGui::Checkbox("Players who are not my friends can message me", &open)) {
+			model.chat_setting_busy = true;
+			model.open_chat         = open;
+			model.account_error.clear();
+			model.account_done.clear();
+			Queue({{"op", "id_chat_settings"}, {"open", open}});
+		}
+		ImGui::PopStyleColor(2);
+		if (model.chat_setting_busy) ImGui::EndDisabled();
+		Muted(open ? "Friends can always write to you." : "Only friends, and players you wrote to first, can write to you.", width);
+		ImGui::Dummy({0, S(10)});
+	}
 	if (!CanReachIdService()) {
 		Muted("Open the CrossCrease launcher to make a sign-in code or set a password.", width, 14);
 		return;

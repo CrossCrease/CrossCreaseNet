@@ -9,7 +9,8 @@ Repository: [CrossCrease/CrossCreaseNet](https://github.com/CrossCrease/CrossCre
 - Friends, with the game each one is running (NHL 17, NHL 20, NHL 27), the name they use there and
   where they are in it: main menu, Be A Pro, or an Online Versus match with the current score.
 - Friend requests and player search (by CrossCrease name or by a name used in any game).
-- Private chat, and the chat of the current match or party.
+- Private chat, and the chat of the current match or party. Players who are not friends can write to each other too,
+  unless a player turns that off under Your ID.
 - Online Versus challenges between friends in the same game and version.
 - Looking for a match: tell this game's CrossCreaseNet players you want to play Online Versus now,
   and answer their posts with Play (also between players who are not friends).
