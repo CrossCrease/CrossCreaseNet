@@ -4,6 +4,8 @@ Changes to the CrossCrease friends panel. Semantic versioning; the version is in
 
 ## Unreleased
 
+## 0.2.0 (2026-12-14)
+
 - Chat with players who are not friends: click a player in the player list to write to them; chats with players who
   are not friends show under Messages in the friends list (unread count, last message, notices like friends'
   messages; right-click: Message, Add friend, Block). Your ID has the setting "Players who are not my friends can
