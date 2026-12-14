@@ -4,6 +4,10 @@ Changes to the CrossCrease friends panel. Semantic versioning; the version is in
 
 ## Unreleased
 
+- Fixed: ticking "Players who are not my friends can message me", "Make a sign-in code" or "Disconnect Discord"
+  closed the game. The click marked the button busy halfway through drawing it, so the panel ended a greyed-out
+  block it had not begun, and the overlay stopped the game.
+
 ## 0.2.0 (2026-12-14)
 
 - Chat with players who are not friends: click a player in the player list to write to them; chats with players who

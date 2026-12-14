@@ -2642,7 +2642,9 @@ void DrawAccount(Model& model, float width) {
 		// Messages from players who are not friends (on by default); saved on the ID service at once.
 		Heading("Messages");
 		bool open = model.open_chat;
-		if (model.chat_setting_busy) ImGui::BeginDisabled();
+		// Decided once: the click below sets chat_setting_busy, and EndDisabled must match BeginDisabled.
+		const bool setting_busy = model.chat_setting_busy;
+		if (setting_busy) ImGui::BeginDisabled();
 		ImGui::PushStyleColor(ImGuiCol_FrameBg, Vec(COL_SURFACE));
 		ImGui::PushStyleColor(ImGuiCol_CheckMark, Vec(COL_CREASE));
 		if (ImGui::Checkbox("Players who are not my friends can message me", &open)) {
@@ -2653,7 +2655,7 @@ void DrawAccount(Model& model, float width) {
 			Queue({{"op", "id_chat_settings"}, {"open", open}});
 		}
 		ImGui::PopStyleColor(2);
-		if (model.chat_setting_busy) ImGui::EndDisabled();
+		if (setting_busy) ImGui::EndDisabled();
 		Muted(open ? "Friends can always write to you." : "Only friends, and players you wrote to first, can write to you.", width);
 		ImGui::Dummy({0, S(10)});
 	}
@@ -2678,14 +2680,15 @@ void DrawAccount(Model& model, float width) {
 	if (!model.self_discord.empty()) {
 		Muted("Sign in with Discord as " + model.self_discord + " opens this ID on any PC.", width);
 		ImGui::Dummy({0, S(2)});
-		if (model.account_busy) ImGui::BeginDisabled();
+		const bool busy = model.account_busy; // the click sets account_busy: end what was begun
+		if (busy) ImGui::BeginDisabled();
 		if (Button("Disconnect Discord", false, true, width)) {
 			model.account_busy = true;
 			model.account_error.clear();
 			model.account_done.clear();
 			Queue({{"op", "id_discord_disconnect"}});
 		}
-		if (model.account_busy) ImGui::EndDisabled();
+		if (busy) ImGui::EndDisabled();
 	} else if (!(model.discord_waiting && model.discord_connect && DrawDiscordWaiting(model, width))) {
 		Muted("Then Sign in with Discord opens this ID on any PC, no code or password needed.", width);
 		ImGui::Dummy({0, S(2)});
@@ -2712,14 +2715,15 @@ void DrawAccount(Model& model, float width) {
 		Muted("Valid for " + std::to_string((left + 59) / 60) + (left > 60 ? " more minutes." : " more minute."), width);
 		ImGui::Dummy({0, S(2)});
 	}
-	if (model.account_busy) ImGui::BeginDisabled();
+	const bool code_busy = model.account_busy; // the click sets account_busy: end what was begun
+	if (code_busy) ImGui::BeginDisabled();
 	if (Button(code_live ? "Make a new code" : "Make a sign-in code", !code_live, false, width)) {
 		model.account_busy = true;
 		model.account_error.clear();
 		model.account_done.clear();
 		Queue({{"op", "id_make_code"}});
 	}
-	if (model.account_busy) ImGui::EndDisabled();
+	if (code_busy) ImGui::EndDisabled();
 	ImGui::Dummy({0, S(10)});
 	// Password
 	Heading(model.has_password ? "Change password" : "Add a password");
