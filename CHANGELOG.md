@@ -4,6 +4,18 @@ Changes to the CrossCrease friends panel. Semantic versioning; the version is in
 
 ## Unreleased
 
+## 0.2.0 (2026-12-14)
+
+- Chat with players who are not friends: click a player in the player list to write to them; chats with players who
+  are not friends show under Messages in the friends list (unread count, last message, notices like friends'
+  messages; right-click: Message, Add friend, Block). Your ID has the setting "Players who are not my friends can
+  message me" (on by default; saved straight on the ID service with this PC's ID, otherwise through the game server).
+  A player who takes messages from friends only: the chat says so and has no message field. Needs the ID service's
+  `chat_settings`, `others` and `peerCanSend`; with an older service chat stays friends only.
+- Looking for a match (Online Versus): a section in the friends list with Look for a match (any mode or one mode),
+  your own post with Stop, and this game's posts with Play; answers arrive as "wants to play" with Accept and
+  Decline; a notice with I'll play / Not now for new posts (not during a match, once per player per 30 minutes);
+  your post is renewed while the game runs. Needs the ID service's `look`, `look_stop` and `answer`.
 - Player list: "NHL 27 players" on top of the friends list shows how many of the game's CrossCreaseNet players are online
   and opens the list of every player of the game (online now first, with game and place, then everyone by name, 50 at a
   time), each with Add. Straight from the ID service (`players` with `game`). Friends in the CrossCrease launcher now show
