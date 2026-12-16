@@ -16,6 +16,8 @@ Repository: [CrossCrease/CrossCreaseNet](https://github.com/CrossCrease/CrossCre
   friends have the server's `teamInvites` capability. The VS button offers
   a choice of modes. Accepted team challenges show the host's instructions
   without invoking Online Versus navigation or changing public posts.
+  For a 2v2 challenge, each captain chooses **Invite teammate**. The panel
+  shows how many players accepted and displays search instructions at four.
 - Looking for a match: tell this game's CrossCreaseNet players you want to play Online Versus now,
   and answer their posts with Play (also between players who are not friends).
 - Small notices for new messages, requests and challenges, clickable while the panel is closed.
