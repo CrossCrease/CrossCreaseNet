@@ -4,6 +4,10 @@ Changes to the CrossCrease friends panel. Semantic versioning; the version is in
 
 ## Unreleased
 
+- Add teammate invitations, readiness counts and cancellation notices to four-player challenges in supported games.
+
+- Add optional team invites in the existing challenge menu and show the selected game's search instructions after acceptance.
+
 - Fixed: ticking "Players who are not my friends can message me", "Make a sign-in code" or "Disconnect Discord"
   closed the game. The click marked the button busy halfway through drawing it, so the panel ended a greyed-out
   block it had not begun, and the overlay stopped the game.

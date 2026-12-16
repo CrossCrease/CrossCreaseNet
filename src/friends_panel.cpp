@@ -99,6 +99,7 @@ struct Friend {
 	int         unread = 0;
 	LastMessage last;
 	std::string relation; // players who are not friends (chats in "others"): none, sent, received
+	bool team_invites = false;
 };
 
 struct Player {
@@ -114,6 +115,8 @@ struct Listed {
 
 struct Challenge {
 	std::string id, peer, name, mode, state, peer_status, peer_mode;
+	std::string waiting;
+	bool can_invite = false, teammate = false;
 	bool        incoming = false;
 	bool        post     = false; // an answer to a "looking for a match" post (also between non-friends)
 	int         expires  = 0;
@@ -289,7 +292,15 @@ std::vector<Player> Players(const Json& list) {
 	return result;
 }
 
+const TeamInvite* TeamMode(const std::string& mode) {
+	for (const auto& item: g_host.team_invites) {
+		if (item.id == mode) return &item;
+	}
+	return nullptr;
+}
+
 std::string ModeLabel(const std::string& mode) {
+	if (const auto* team = TeamMode(mode)) return team->label;
 	for (const auto& [id, label]: g_host.modes) {
 		if (id == mode) return label;
 	}
@@ -457,6 +468,8 @@ void ApplyState(Model& model, Seen& seen, const Json& body, const std::string& a
 			f.game      = Str(item, "game");
 			f.game_name = Str(item, "gameName");
 			f.version   = Str(item, "version");
+			f.team_invites = Bool(item, "teamInvites") && Bool(body.value("self", Json::object()), "teamInvites")
+			                 && !g_host.team_invites.empty() && f.status != "searching" && model.self_status != "searching";
 			f.where     = WhereText(item.value("where", Json()));
 			f.unread = static_cast<int>(Int(item, "unread"));
 			if (item.contains("last") && item["last"].is_object()) {
@@ -499,6 +512,12 @@ void ApplyState(Model& model, Seen& seen, const Json& body, const std::string& a
 		c.peer_status = Str(item, "peerStatus");
 		c.peer_mode   = Str(item, "peerMode");
 		c.incoming    = Bool(item, "incoming");
+		c.can_invite  = Bool(item, "canInvite");
+		c.teammate    = Bool(item, "teammate");
+		const int ready = static_cast<int>(Int(item, "readyCount"));
+		if (ready > 0 && ready < 4)
+			c.waiting = std::to_string(ready) + "/4 ready. " +
+			            (c.can_invite ? "Invite a teammate in F3." : "Waiting for teammates.");
 		c.post        = Bool(item, "post");
 		c.expires     = static_cast<int>(Int(item, "expires"));
 		c.seen        = Clock::now();
@@ -506,24 +525,29 @@ void ApplyState(Model& model, Seen& seen, const Json& body, const std::string& a
 		const std::string before = previous == seen.challenges.end() ? std::string() : previous->second;
 		if (c.state != before) {
 			const std::string mode = ModeLabel(c.mode);
-				if (c.incoming && c.state == "pending") {
-				AddToast(model, {ToastKind::Challenge, c.post ? c.name + " wants to play" : c.name + " challenges you",
-				                 "Online Versus \xC2\xB7 " + mode + (c.post ? " \xC2\xB7 answered your post" : ""), c.peer, c.id,
+			const auto* team = TeamMode(c.mode);
+			if (c.incoming && c.state == "pending") {
+				AddToast(model, {ToastKind::Challenge, c.teammate ? "Team up with " + c.name : c.post ? c.name + " wants to play" : c.name + " challenges you",
+				                 team ? mode : "Online Versus \xC2\xB7 " + mode + (c.post ? " \xC2\xB7 answered your post" : ""), c.peer, c.id,
 				                 {}, TOAST_SHORT, true});
 			} else if (!seen.first && c.state == "accepted" && before == "pending") {
-				if (!StartIntoOnlineVersus(model, c)) {
+				if (team || !StartIntoOnlineVersus(model, c)) {
 					AddToast(model, {ToastKind::Info, c.incoming ? "Challenge accepted" : c.name + " accepted",
-					                 "Open Online Versus, pick a team, choose " + mode + " and search.", c.peer, {}, {},
+					                 !c.waiting.empty() ? c.waiting : team ? team->instructions : "Open Online Versus, pick a team, choose " + mode + " and search.", c.peer, {}, {},
 					                 TOAST_LONG, false});
 				}
-				} else if (!seen.first && !c.incoming && c.state == "declined") {
+			} else if (!seen.first && !c.incoming && c.state == "declined") {
 				AddToast(model, {ToastKind::Info, c.name + " declined", c.post ? "They cannot play right now." : "Your challenge was declined.",
 				                 c.peer, {}, {}, TOAST_SHORT, false});
 			} else if (!seen.first && !c.incoming && c.state == "taken") {
 				AddToast(model, {ToastKind::Info, c.name + " found a match", "They are playing someone else.", c.peer, {}, {},
 				                 TOAST_SHORT, false});
+			} else if (team && (before == "accepted" || before == "pending") &&
+			           (c.state == "cancelled" || c.state == "expired")) {
+				AddToast(model, {ToastKind::Info, c.state == "expired" ? "Invite expired" : "Invite cancelled",
+				                 "Send a new invite to play together.", c.peer, {}, {}, TOAST_SHORT, false});
 			} else if (!seen.first && c.state == "matched") {
-				AddToast(model, {ToastKind::Info, "Match found", "You play " + c.name + ". Have fun!", c.peer, {}, {},
+				AddToast(model, {ToastKind::Info, "Match found", c.teammate ? "Playing alongside " + c.name : "You play " + c.name + ". Have fun!", c.peer, {}, {},
 				                 TOAST_SHORT, false});
 			}
 		}
@@ -1178,6 +1202,7 @@ void Worker() {
 			}
 		}
 		Json request = {{"op", "state"}, {"after", asked_peer.empty() ? 0 : cursor}, {"room", room_cursor}};
+		if (!g_host.team_invites.empty()) request["teamInvites"] = true;
 		if (!asked_peer.empty()) request["peer"] = asked_peer;
 		if (g_host.where) {
 			try {
@@ -1186,7 +1211,8 @@ void Worker() {
 			} catch (...) {
 			}
 		}
-		const Reply reply = Post(request);
+		Reply reply = Post(request);
+		if (reply.status == 400 && request.erase("teamInvites")) reply = Post(request);
 		{
 			std::lock_guard lock(g_mutex);
 			const bool open = g_open.load(std::memory_order_acquire);
@@ -1394,7 +1420,9 @@ bool Online(const Friend& f) {
 }
 
 std::string ActivityText(const Friend& f) {
+	if (f.status == "match" && TeamMode(f.mode)) return "Playing " + ModeLabel(f.mode);
 	if (f.status == "match") return "In a match";
+	if (f.status == "searching" && TeamMode(f.mode)) return "Searching " + ModeLabel(f.mode);
 	if (f.status == "searching") return "Searching Online Versus" + (f.mode.empty() ? std::string() : " \xC2\xB7 " + ModeLabel(f.mode));
 	if (f.status == "versus") return "In Online Versus";
 	if (f.status == "chel") return f.game == "nhl27" ? "In World of CHEL" : "In EASHL";
@@ -1517,7 +1545,7 @@ void SendChallenge(const std::string& peer, const char* mode) {
 // Opens the game's mode choice right-aligned under the VS button just drawn, so it stays inside the
 // panel at the screen edge. A game with one mode challenges straight away.
 void OpenModeMenu(const Friend& f) {
-	if (g_host.modes.size() == 1) {
+	if (g_host.modes.size() == 1 && !f.team_invites) {
 		SendChallenge(f.id, g_host.modes.front().first.c_str());
 		return;
 	}
@@ -1531,6 +1559,11 @@ void ModeMenu(const Friend& f) {
 		ImGui::TextColored(Vec(COL_MUTED), "Challenge %s", f.name.c_str());
 		for (const auto& [id, label]: g_host.modes) {
 			if (ImGui::MenuItem(label.c_str())) SendChallenge(f.id, id.c_str());
+		}
+		if (f.team_invites) {
+			for (const auto& team: g_host.team_invites) {
+				if (ImGui::MenuItem(team.label.c_str())) SendChallenge(f.id, team.id.c_str());
+			}
 		}
 		ImGui::EndPopup();
 	}
@@ -1560,12 +1593,14 @@ void DrawChallengeCard(Model& model, float width) {
 			title = c.incoming ? c.name + " wants to play" : "You asked " + c.name + " to play";
 			line  = (c.incoming ? "Answered your post \xC2\xB7 " : "Online Versus \xC2\xB7 ") + mode + " \xC2\xB7 " + Clock2(Remaining(c));
 		} else {
-			title = c.incoming ? c.name + " challenges you" : "Challenge sent to " + c.name;
-			line  = "Online Versus \xC2\xB7 " + mode + " \xC2\xB7 " + Clock2(Remaining(c));
+			title = c.teammate ? "Team up with " + c.name : c.incoming ? c.name + " challenges you" : "Challenge sent to " + c.name;
+			line  = (TeamMode(c.mode) ? mode : "Online Versus \xC2\xB7 " + mode) + " \xC2\xB7 " + Clock2(Remaining(c));
 		}
 	} else {
-		title = "You vs " + c.name + " \xC2\xB7 " + mode;
-		if (c.peer_status == "searching" && c.peer_mode == c.mode) {
+		title = (c.teammate ? "With " : "You vs ") + c.name + " \xC2\xB7 " + mode;
+		if (const auto* team = TeamMode(c.mode)) {
+			line = c.can_invite ? "2v2 needs a teammate on each side." : c.waiting.empty() ? team->instructions : c.waiting;
+		} else if (c.peer_status == "searching" && c.peer_mode == c.mode) {
 			line = c.name + " is searching. Search " + mode + " now.";
 		} else if (c.peer_status == "searching") {
 			line = c.name + " searches " + ModeLabel(c.peer_mode) + ". Pick the same mode.";
@@ -1592,6 +1627,23 @@ void DrawChallengeCard(Model& model, float width) {
 		ImGui::SameLine();
 		if (Button("Decline")) Queue({{"op", "challenge_respond"}, {"id", c.id}, {"accept", false}});
 	} else {
+		if (c.can_invite) {
+			if (Button("Invite teammate", true)) ImGui::OpenPopup("teammates");
+			if (ImGui::BeginPopup("teammates")) {
+				bool any = false;
+				for (const auto& f: model.friends) {
+					if (!f.team_invites || f.id == c.peer || f.status == "match") continue;
+					any = true;
+					ImGui::PushID(f.id.c_str());
+					if (ImGui::MenuItem(f.name.c_str()))
+						Queue({{"op", "challenge_teammate"}, {"id", c.id}, {"peer", f.id}});
+					ImGui::PopID();
+				}
+				if (!any) ImGui::TextDisabled("No teammates available");
+				ImGui::EndPopup();
+			}
+			ImGui::SameLine();
+		}
 		if (Button(c.state == "pending" && !c.post ? "Cancel challenge" : "Cancel")) Queue({{"op", "challenge_cancel"}, {"id", c.id}});
 	}
 	ImGui::PopID();
@@ -1620,6 +1672,11 @@ void FriendMenu(Model& model, const Friend& f, bool is_friend = true) {
 	for (const auto& [id, label]: g_host.modes) {
 		const std::string item = g_host.modes.size() == 1 ? std::string("Challenge to Online Versus") : "Challenge \xC2\xB7 " + label;
 		if (ImGui::MenuItem(item.c_str(), nullptr, false, can_play)) SendChallenge(f.id, id.c_str());
+	}
+	if (f.team_invites && can_play) {
+		for (const auto& team: g_host.team_invites) {
+			if (ImGui::MenuItem(team.label.c_str())) SendChallenge(f.id, team.id.c_str());
+		}
 	}
 	ImGui::Separator();
 	if (ImGui::MenuItem("Remove friend")) Queue({{"op", "remove"}, {"peer", f.id}});
@@ -1662,7 +1719,7 @@ void FriendRow(Model& model, const Friend& f, float width, bool is_friend = true
 				OpenModeMenu(f);
 				action_used = true;
 			}
-			if (ImGui::IsItemHovered()) ImGui::SetTooltip("Challenge to Online Versus");
+			if (ImGui::IsItemHovered()) ImGui::SetTooltip(f.team_invites ? "Choose a challenge" : "Challenge to Online Versus");
 			ImGui::PopStyleVar();
 			right -= vs_w + S(4);
 		}
@@ -2082,7 +2139,7 @@ void DrawChat(Model& model, float width, float height) {
 	if (can_play) {
 		ImGui::SetCursorScreenPos({line.x + width - S(36), line.y + (row_h - ImGui::GetFrameHeight()) / 2});
 		if (Button("VS", false, false, S(36))) OpenModeMenu(*f);
-		if (ImGui::IsItemHovered()) ImGui::SetTooltip("Challenge to Online Versus");
+		if (ImGui::IsItemHovered()) ImGui::SetTooltip(f->team_invites ? "Choose a challenge" : "Challenge to Online Versus");
 		ModeMenu(*f);
 	}
 	ImGui::SetCursorScreenPos({line.x, line.y + row_h});
@@ -2977,6 +3034,8 @@ float DrawChallengePill(const Model& model, float width, float top) {
 	const Challenge* c = OpenOutgoingOrAccepted(model);
 	if (c == nullptr) return top;
 	const std::string text = c->state == "pending" ? "Waiting for " + c->name + " to accept \xC2\xB7 " + Clock2(Remaining(*c))
+	                         : !c->waiting.empty() ? c->waiting
+	                         : TeamMode(c->mode) ? TeamMode(c->mode)->instructions
 	                         : c->peer_status == "searching" && c->peer_mode == c->mode
 	                             ? "You vs " + c->name + " \xC2\xB7 " + c->name + " is searching " + ModeLabel(c->mode)
 	                             : "You vs " + c->name + " \xC2\xB7 search Online Versus " + ModeLabel(c->mode);
