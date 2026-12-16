@@ -36,6 +36,10 @@ struct Reply {
     nlohmann::json body; // always an object
 };
 
+struct TeamInvite {
+    std::string id, label, instructions;
+};
+
 struct Host {
     // The game, as the CrossCrease ID service names it: "nhl17", "nhl20", "nhl27".
     std::string game;
@@ -64,6 +68,8 @@ struct Host {
     // Windows (the panel uses WinHTTP); elsewhere, without it the panel tells the player to sign in
     // with the CrossCrease launcher.
     std::function<Reply(const std::string& url, const std::string& body)> https_post;
+    // Direct challenges only. These modes never appear in public posts.
+    std::vector<TeamInvite> team_invites;
 };
 
 // Starts the panel (once). Without host.post the panel stays off.
