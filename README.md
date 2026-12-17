@@ -24,6 +24,8 @@ Repository: [CrossCrease/CrossCreaseNet](https://github.com/CrossCrease/CrossCre
   dressing room**. The panel sends `room_invite` with `peer` and `session`
   through the host. The game server verifies the friendship and live room.
   `RoomInvitees` supplies the matching native picker with game names.
+  An optional `inviteLabel` identifies the host session in the tooltip and picker.
+  Without it the panel retains the dressing room wording.
   Games without this capability keep their normal challenge buttons.
 - Looking for a match: tell this game's CrossCreaseNet players you want to play Online Versus now,
   and answer their posts with Play (also between players who are not friends).

@@ -157,6 +157,7 @@ struct Model {
 	std::string            reach_text; // the service's reason when friends are not available
 	std::string            self_id, self_name, self_status;
 	std::string            invite_session;
+	std::string            invite_label;
 	std::string            self_game, self_version; // the game this ID is running right now
 	std::vector<Friend>    friends;
 	// Chats with players who are not friends (the ID service's "others"), newest first.
@@ -447,6 +448,7 @@ void ApplyState(Model& model, Seen& seen, const Json& body, const std::string& a
 	model.self_name = Str(body.value("self", Json::object()), "name");
 	model.self_status = Str(body.value("self", Json::object()), "status");
 	model.invite_session = Str(body, "inviteSession");
+	model.invite_label = Str(body, "inviteLabel");
 	model.self_game    = Str(body.value("self", Json::object()), "game");
 	model.self_version = Str(body.value("self", Json::object()), "version");
 	{
@@ -1187,7 +1189,7 @@ void Worker() {
 			if (reply.status != 200 && op != "search") {
 				Notice(g_model, reply.status == 0 ? "The server cannot be reached." : Str(reply.body, "error"));
 			} else if (op == "room_invite" && reply.status == 200) {
-				Notice(g_model, "Dressing room invite sent.");
+				Notice(g_model, "Invitation sent.");
 			} else if (op == "request" && reply.status == 200) {
 				Notice(g_model, Bool(reply.body, "friends") ? "You are now friends." : "Friend request sent.");
 			} else if (op == "answer" && reply.status == 200) {
@@ -1674,7 +1676,7 @@ void FriendMenu(Model& model, const Friend& f, bool is_friend = true) {
 		ImGui::EndPopup();
 		return;
 	}
-	if (f.room_invite && ImGui::MenuItem("Invite to dressing room")) {
+	if (f.room_invite && ImGui::MenuItem(model.invite_label.empty() ? "Invite to dressing room" : "Invite to game")) {
 		Queue({{"op", "room_invite"}, {"session", model.invite_session}, {"peer", f.id}});
 	}
 	const bool can_play = CanPlay(model, f);
@@ -1729,7 +1731,9 @@ void FriendRow(Model& model, const Friend& f, float width, bool is_friend = true
 				Queue({{"op", "room_invite"}, {"session", model.invite_session}, {"peer", f.id}});
 				action_used = true;
 			}
-			if (ImGui::IsItemHovered()) ImGui::SetTooltip("Invite to your dressing room");
+			if (ImGui::IsItemHovered()) {
+				ImGui::SetTooltip("Invite to %s", model.invite_label.empty() ? "your dressing room" : model.invite_label.c_str());
+			}
 			ImGui::PopStyleVar();
 			right -= invite_w + S(4);
 		} else if (can_play) {
@@ -3084,9 +3088,10 @@ void Start(Host host) {
 	if (g_host.log) g_host.log("CrossCrease friends: started (F3 opens the friends panel)");
 }
 
-bool RoomInvitees(const std::string& session, std::vector<std::string>& names) {
+bool RoomInvitees(const std::string& session, std::vector<std::string>& names, std::string* label) {
 	std::lock_guard lock(g_mutex);
 	if (session.empty() || session != g_model.invite_session) return false;
+	if (label) *label = g_model.invite_label;
 	for (const auto& f: g_model.friends) {
 		if (f.room_invite && !f.game_name.empty()) names.push_back(f.game_name);
 	}

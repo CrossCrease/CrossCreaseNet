@@ -79,7 +79,7 @@ void Start(Host host);
 // "match", ...); for Host::into_online_versus, which can wait for "versus".
 std::string SelfStatus();
 // Eligible game names for the current host's native invitation picker.
-bool RoomInvitees(const std::string& session, std::vector<std::string>& names);
+bool RoomInvitees(const std::string& session, std::vector<std::string>& names, std::string* label = nullptr);
 // Asks for a state refresh now.
 void PollNow();
 

@@ -4,6 +4,8 @@ Changes to the CrossCrease friends panel. Semantic versioning; the version is in
 
 ## Unreleased
 
+- Show the session name for game invitations in the panel and native picker.
+
 - Offer Invite on eligible friends in a dressing room and share that list with the game’s invitation picker.
 
 - Add teammate invitations, readiness counts and cancellation notices to four-player challenges in supported games.
