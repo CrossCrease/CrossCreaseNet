@@ -100,6 +100,7 @@ struct Friend {
 	LastMessage last;
 	std::string relation; // players who are not friends (chats in "others"): none, sent, received
 	bool team_invites = false;
+	bool room_invite = false;
 };
 
 struct Player {
@@ -155,6 +156,7 @@ struct Model {
 	Reach                  reach = Reach::Starting;
 	std::string            reach_text; // the service's reason when friends are not available
 	std::string            self_id, self_name, self_status;
+	std::string            invite_session;
 	std::string            self_game, self_version; // the game this ID is running right now
 	std::vector<Friend>    friends;
 	// Chats with players who are not friends (the ID service's "others"), newest first.
@@ -444,6 +446,7 @@ void ApplyState(Model& model, Seen& seen, const Json& body, const std::string& a
 	model.self_id   = Str(body.value("self", Json::object()), "id");
 	model.self_name = Str(body.value("self", Json::object()), "name");
 	model.self_status = Str(body.value("self", Json::object()), "status");
+	model.invite_session = Str(body, "inviteSession");
 	model.self_game    = Str(body.value("self", Json::object()), "game");
 	model.self_version = Str(body.value("self", Json::object()), "version");
 	{
@@ -468,6 +471,7 @@ void ApplyState(Model& model, Seen& seen, const Json& body, const std::string& a
 			f.game      = Str(item, "game");
 			f.game_name = Str(item, "gameName");
 			f.version   = Str(item, "version");
+			f.room_invite = Bool(item, "roomInvite") && !model.invite_session.empty();
 			f.team_invites = Bool(item, "teamInvites") && Bool(body.value("self", Json::object()), "teamInvites")
 			                 && !g_host.team_invites.empty() && f.status != "searching" && model.self_status != "searching";
 			f.where     = WhereText(item.value("where", Json()));
@@ -1182,6 +1186,8 @@ void Worker() {
 			}
 			if (reply.status != 200 && op != "search") {
 				Notice(g_model, reply.status == 0 ? "The server cannot be reached." : Str(reply.body, "error"));
+			} else if (op == "room_invite" && reply.status == 200) {
+				Notice(g_model, "Dressing room invite sent.");
 			} else if (op == "request" && reply.status == 200) {
 				Notice(g_model, Bool(reply.body, "friends") ? "You are now friends." : "Friend request sent.");
 			} else if (op == "answer" && reply.status == 200) {
@@ -1668,6 +1674,9 @@ void FriendMenu(Model& model, const Friend& f, bool is_friend = true) {
 		ImGui::EndPopup();
 		return;
 	}
+	if (f.room_invite && ImGui::MenuItem("Invite to dressing room")) {
+		Queue({{"op", "room_invite"}, {"session", model.invite_session}, {"peer", f.id}});
+	}
 	const bool can_play = CanPlay(model, f);
 	for (const auto& [id, label]: g_host.modes) {
 		const std::string item = g_host.modes.size() == 1 ? std::string("Challenge to Online Versus") : "Challenge \xC2\xB7 " + label;
@@ -1712,7 +1721,18 @@ void FriendRow(Model& model, const Friend& f, float width, bool is_friend = true
 	if (hovered) {
 		const float button_h = S(22), vs_w = S(30), chat_w = S(38);
 		const bool  can_play = is_friend && CanPlay(model, f);
-		if (can_play) {
+		if (is_friend && f.room_invite) {
+			const float invite_w = S(56);
+			ImGui::SetCursorScreenPos({right - invite_w, start.y + (height - button_h) / 2});
+			ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, {S(4), S(2)});
+			if (Button("Invite", true, false, invite_w)) {
+				Queue({{"op", "room_invite"}, {"session", model.invite_session}, {"peer", f.id}});
+				action_used = true;
+			}
+			if (ImGui::IsItemHovered()) ImGui::SetTooltip("Invite to your dressing room");
+			ImGui::PopStyleVar();
+			right -= invite_w + S(4);
+		} else if (can_play) {
 			ImGui::SetCursorScreenPos({right - vs_w, start.y + (height - button_h) / 2});
 			ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, {S(4), S(2)});
 			if (Button("VS", false, false, vs_w)) {
@@ -3062,6 +3082,15 @@ void Start(Host host) {
 	g_enabled.store(true);
 	std::thread(Worker).detach();
 	if (g_host.log) g_host.log("CrossCrease friends: started (F3 opens the friends panel)");
+}
+
+bool RoomInvitees(const std::string& session, std::vector<std::string>& names) {
+	std::lock_guard lock(g_mutex);
+	if (session.empty() || session != g_model.invite_session) return false;
+	for (const auto& f: g_model.friends) {
+		if (f.room_invite && !f.game_name.empty()) names.push_back(f.game_name);
+	}
+	return true;
 }
 
 std::string SelfStatus() {

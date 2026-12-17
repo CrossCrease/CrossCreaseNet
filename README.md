@@ -18,6 +18,13 @@ Repository: [CrossCrease/CrossCreaseNet](https://github.com/CrossCrease/CrossCre
   without invoking Online Versus navigation or changing public posts.
   For a 2v2 challenge, each captain chooses **Invite teammate**. The panel
   shows how many players accepted and displays search instructions at four.
+- Dressing room invites. A game server can return an opaque `inviteSession`
+  and mark eligible friends with `roomInvite` in the state reply. While
+  available, hover a friend for **Invite** or right-click for **Invite to
+  dressing room**. The panel sends `room_invite` with `peer` and `session`
+  through the host. The game server verifies the friendship and live room.
+  `RoomInvitees` supplies the matching native picker with game names.
+  Games without this capability keep their normal challenge buttons.
 - Looking for a match: tell this game's CrossCreaseNet players you want to play Online Versus now,
   and answer their posts with Play (also between players who are not friends).
 - Small notices for new messages, requests and challenges, clickable while the panel is closed.
