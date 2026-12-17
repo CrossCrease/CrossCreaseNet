@@ -4,6 +4,8 @@ Changes to the CrossCrease friends panel. Semantic versioning; the version is in
 
 ## Unreleased
 
+- Group game invites in one menu and show Custom Match when both friends support it.
+
 - Add teammate invitations, readiness counts and cancellation notices to four-player challenges in supported games.
 
 - Add optional team invites in the existing challenge menu and show the selected game's search instructions after acceptance.

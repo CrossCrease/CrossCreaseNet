@@ -12,6 +12,10 @@ Repository: [CrossCrease/CrossCreaseNet](https://github.com/CrossCrease/CrossCre
 - Private chat, and the chat of the current match or party. Players who are not friends can write to each other too,
   unless a player turns that off under Your ID.
 - Online Versus challenges between friends in the same game and version.
+  The VS button and **Invite to play** submenu use the same list. A host may
+  supply a separate `custom_invite` with in-game instructions. Both players
+  must advertise support. Team entries are grouped by their `group` label
+  in declaration order. Private invite choices stay off public match posts.
 - Direct team challenges when the host supplies `team_invites` and both
   friends have the server's `teamInvites` capability. The VS button offers
   a choice of modes. Accepted team challenges show the host's instructions
