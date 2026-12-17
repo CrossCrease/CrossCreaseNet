@@ -73,6 +73,10 @@ struct Host {
     std::vector<TeamInvite> team_invites;
     // Private Versus search with rules selected in the game. Empty when unsupported.
     TeamInvite custom_invite;
+    // The guest explicitly starts a search from the selected game tile. Only run
+    // after the game server confirms it reserved this invite for the two players.
+    std::string custom_prompt, custom_guest;
+    std::function<void()> start_custom_search;
 };
 
 // Starts the panel (once). Without host.post the panel stays off.

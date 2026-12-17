@@ -148,6 +148,7 @@ struct Toast {
 	Clock::time_point born;
 	Clock::duration   life = TOAST_SHORT;
 	bool              sticky = false;
+	bool              start_search = false;
 };
 
 enum class Reach { Starting, Ok, Offline, SignIn, Unsupported };
@@ -523,6 +524,8 @@ void ApplyState(Model& model, Seen& seen, const Json& body, const std::string& a
 		if (ready > 0 && ready < 4)
 			c.waiting = std::to_string(ready) + "/4 ready. " +
 			            (c.can_invite ? "Invite a teammate in F3." : "Waiting for teammates.");
+		const bool custom_guest = c.incoming && !c.mode.empty() && c.mode == g_host.custom_invite.id;
+		if (custom_guest && c.state == "accepted") c.waiting = g_host.custom_guest;
 		c.post        = Bool(item, "post");
 		c.expires     = static_cast<int>(Int(item, "expires"));
 		c.seen        = Clock::now();
@@ -533,8 +536,8 @@ void ApplyState(Model& model, Seen& seen, const Json& body, const std::string& a
 			const auto* team = TeamMode(c.mode);
 			if (c.incoming && c.state == "pending") {
 				AddToast(model, {ToastKind::Challenge, c.teammate ? "Team up with " + c.name : c.post ? c.name + " wants to play" : c.name + " challenges you",
-				                 team ? mode : "Online Versus \xC2\xB7 " + mode + (c.post ? " \xC2\xB7 answered your post" : ""), c.peer, c.id,
-				                 {}, TOAST_SHORT, true});
+				                 custom_guest && g_host.start_custom_search ? g_host.custom_prompt : team ? mode : "Online Versus \xC2\xB7 " + mode + (c.post ? " \xC2\xB7 answered your post" : ""), c.peer, c.id,
+				                 {}, TOAST_SHORT, true, custom_guest && bool(g_host.start_custom_search)});
 			} else if (!seen.first && c.state == "accepted" && before == "pending") {
 				if (team || !StartIntoOnlineVersus(model, c)) {
 					AddToast(model, {ToastKind::Info, c.incoming ? "Challenge accepted" : c.name + " accepted",
@@ -1168,7 +1171,13 @@ void Worker() {
 			continue;
 		}
 		if (!action.is_null()) {
+			const bool search = action.erase("_startSearch") != 0;
 			const Reply reply = Post(action);
+			if (search && reply.status == 200 && g_host.start_custom_search &&
+			    Str(reply.body, "reservedCustom") == Str(action, "id")) {
+				g_open.store(false, std::memory_order_release);
+				g_host.start_custom_search();
+			}
 			const std::string op = action.value("op", "");
 			std::lock_guard lock(g_mutex);
 			if (op == "search") {
@@ -1611,7 +1620,10 @@ void DrawChallengeCard(Model& model, float width) {
 	const std::string mode = ModeLabel(c.mode);
 	std::string title, line;
 	if (c.state == "pending") {
-		if (c.post) {
+		if (c.incoming && g_host.start_custom_search && c.mode == g_host.custom_invite.id) {
+			title = c.name + " invited you to " + mode;
+			line = g_host.custom_prompt;
+		} else if (c.post) {
 			title = c.incoming ? c.name + " wants to play" : "You asked " + c.name + " to play";
 			line  = (c.incoming ? "Answered your post \xC2\xB7 " : "Online Versus \xC2\xB7 ") + mode + " \xC2\xB7 " + Clock2(Remaining(c));
 		} else {
@@ -1645,7 +1657,12 @@ void DrawChallengeCard(Model& model, float width) {
 	ImGui::SetCursorScreenPos({start.x + pad, start.y + height - buttons + S(2)});
 	ImGui::PushID(c.id.c_str());
 	if (c.incoming && c.state == "pending") {
-		if (Button("Accept", true)) Queue({{"op", "challenge_respond"}, {"id", c.id}, {"accept", true}});
+		const bool search = g_host.start_custom_search && c.mode == g_host.custom_invite.id;
+		if (Button(search ? "Accept & search" : "Accept", true)) {
+			Json response = {{"op", "challenge_respond"}, {"id", c.id}, {"accept", true}};
+			if (search) response["_startSearch"] = true;
+			Queue(std::move(response));
+		}
 		ImGui::SameLine();
 		if (Button("Decline")) Queue({{"op", "challenge_respond"}, {"id", c.id}, {"accept", false}});
 	} else {
@@ -3009,13 +3026,15 @@ std::vector<ImVec4> DrawToasts(Model& model, float width, float top) {
 				} else if (t.kind == ToastKind::Look) {
 					if (accept) Queue({{"op", "answer"}, {"peer", t.peer}}); // the post's first mode; "Not now" only closes
 				} else {
-					Queue({{"op", "challenge_respond"}, {"id", t.challenge}, {"accept", accept}});
+					Json response = {{"op", "challenge_respond"}, {"id", t.challenge}, {"accept", accept}};
+					if (accept && t.start_search) response["_startSearch"] = true;
+					Queue(std::move(response));
 				}
 				t.sticky = false;
 				t.life   = std::chrono::duration_cast<Clock::duration>(now - t.born);
 				handled  = true;
 			};
-			if (Button(t.kind == ToastKind::Look ? "I'll play" : "Accept", true)) answer(true);
+			if (Button(t.kind == ToastKind::Look ? "I'll play" : t.start_search ? "Accept & search" : "Accept", true)) answer(true);
 			ImGui::SameLine();
 			if (Button(t.kind == ToastKind::Look ? "Not now" : "Decline")) answer(false);
 		}

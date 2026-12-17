@@ -4,6 +4,8 @@ Changes to the CrossCrease friends panel. Semantic versioning; the version is in
 
 ## Unreleased
 
+- Show separate host and guest guidance and offer Accept & search for reserved custom matches.
+
 - Group game invites in one menu and show Custom Match when both friends support it.
 
 - Add teammate invitations, readiness counts and cancellation notices to four-player challenges in supported games.
