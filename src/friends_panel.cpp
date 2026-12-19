@@ -30,6 +30,7 @@
 #include <random>
 #include <set>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -101,6 +102,7 @@ struct Friend {
 	std::string relation; // players who are not friends (chats in "others"): none, sent, received
 	bool team_invites = false;
 	bool room_invite = false;
+	bool can_invite   = true; // they take invites to play from this player (always, between friends)
 };
 
 struct Player {
@@ -112,6 +114,7 @@ struct Listed {
 	std::string id, name, relation;
 	std::string status, mode, game, game_name, version, where; // empty status: offline
 	std::string name_here; // the name in this game (gameName offline; nameIn while elsewhere)
+	bool        team_invites = false, can_invite = false;
 };
 
 struct Challenge {
@@ -119,6 +122,7 @@ struct Challenge {
 	std::string waiting;
 	bool can_invite = false, teammate = false;
 	bool        incoming = false;
+	bool        stranger = false; // the other player is not a friend (the service said so)
 	bool        post     = false; // an answer to a "looking for a match" post (also between non-friends)
 	int         expires  = 0;
 	Clock::time_point seen;
@@ -159,13 +163,18 @@ struct Model {
 	std::string            invite_session;
 	std::string            invite_label;
 	std::string            self_game, self_version; // the game this ID is running right now
+	bool                   self_team_invites = false;
 	std::vector<Friend>    friends;
 	// Chats with players who are not friends (the ID service's "others"), newest first.
 	std::vector<Friend>    others;
 	// Players who are not friends may message this player (has_open_chat: the service sent the setting).
 	bool                   has_open_chat = false, open_chat = true;
 	bool                   chat_setting_busy = false;
-	std::vector<Player>    incoming, outgoing, search;
+	// The same for invites to play.
+	bool                   has_open_invites = false, open_invites = true;
+	bool                   invite_setting_busy = false;
+	std::vector<Player>    incoming, outgoing;
+	std::vector<Listed>    search;
 	std::string            search_for; // the query the results belong to
 	std::vector<Challenge> challenges;
 	// Looking for a match: posts in this game, the player's own post, and whether they can post here.
@@ -430,6 +439,28 @@ Json LookRequest(const std::vector<std::string>& modes, const std::string& note,
 	return {{"op", "look"}, {"game", g_host.game}, {"activity", "versus"}, {"modes", modes}, {"note", note}, {"public", is_public}};
 }
 
+// Team invites need both players out of matchmaking and a game that offers them.
+bool TeamInvitesOpen(const Model& model, const std::string& peer_status) {
+	return model.self_team_invites && !g_host.team_invites.empty() && peer_status != "searching" && model.self_status != "searching";
+}
+
+// A player of the player list or the search, as a row with the same actions as a friend's.
+Friend AsFriend(const Model& model, const Listed& p) {
+	Friend f;
+	f.id           = p.id;
+	f.name         = p.name;
+	f.relation     = p.relation;
+	f.status       = p.status.empty() ? "offline" : p.status;
+	f.mode         = p.mode;
+	f.game         = p.game;
+	f.game_name    = p.game_name;
+	f.version      = p.version;
+	f.where        = p.where;
+	f.team_invites = p.team_invites && TeamInvitesOpen(model, p.status);
+	f.can_invite   = p.can_invite;
+	return f;
+}
+
 struct Seen {
 	bool                               first = true;
 	std::set<std::string>              requests;
@@ -457,6 +488,9 @@ void ApplyState(Model& model, Seen& seen, const Json& body, const std::string& a
 		model.self_discord = Str(self, "discord");
 		model.has_open_chat = self.contains("openChat") && self["openChat"].is_boolean();
 		if (model.has_open_chat && !model.chat_setting_busy) model.open_chat = self["openChat"].get<bool>();
+		model.has_open_invites = self.contains("openInvites") && self["openInvites"].is_boolean();
+		if (model.has_open_invites && !model.invite_setting_busy) model.open_invites = self["openInvites"].get<bool>();
+		model.self_team_invites = Bool(self, "teamInvites");
 	}
 
 	// Friends and the chats with other players: the same fields, and a toast for each new message.
@@ -474,8 +508,9 @@ void ApplyState(Model& model, Seen& seen, const Json& body, const std::string& a
 			f.game_name = Str(item, "gameName");
 			f.version   = Str(item, "version");
 			f.room_invite = Bool(item, "roomInvite") && !model.invite_session.empty();
-			f.team_invites = Bool(item, "teamInvites") && Bool(body.value("self", Json::object()), "teamInvites")
-			                 && !g_host.team_invites.empty() && f.status != "searching" && model.self_status != "searching";
+			f.team_invites = Bool(item, "teamInvites") && TeamInvitesOpen(model, f.status);
+			// An ID service that does not know invites between non-friends sends no canInvite for "others".
+			f.can_invite   = std::string_view(key) == "friends" || Bool(item, "canInvite");
 			f.where     = WhereText(item.value("where", Json()));
 			f.unread = static_cast<int>(Int(item, "unread"));
 			if (item.contains("last") && item["last"].is_object()) {
@@ -520,6 +555,7 @@ void ApplyState(Model& model, Seen& seen, const Json& body, const std::string& a
 		c.incoming    = Bool(item, "incoming");
 		c.can_invite  = Bool(item, "canInvite");
 		c.teammate    = Bool(item, "teammate");
+		c.stranger    = item.contains("peerFriend") && !Bool(item, "peerFriend");
 		const int ready = static_cast<int>(Int(item, "readyCount"));
 		if (ready > 0 && ready < 4)
 			c.waiting = std::to_string(ready) + "/4 ready. " +
@@ -534,7 +570,7 @@ void ApplyState(Model& model, Seen& seen, const Json& body, const std::string& a
 			const auto* team = TeamMode(c.mode);
 			if (c.incoming && c.state == "pending") {
 				AddToast(model, {ToastKind::Challenge, c.teammate ? "Team up with " + c.name : c.post ? c.name + " wants to play" : c.name + " challenges you",
-				                 team ? mode : "Online Versus \xC2\xB7 " + mode + (c.post ? " \xC2\xB7 answered your post" : ""), c.peer, c.id,
+				                 team ? mode + (c.stranger ? " \xC2\xB7 not a friend" : "") : "Online Versus \xC2\xB7 " + mode + (c.post ? " \xC2\xB7 answered your post" : c.stranger ? " \xC2\xB7 not a friend" : ""), c.peer, c.id,
 				                 {}, TOAST_SHORT, true});
 			} else if (!seen.first && c.state == "accepted" && before == "pending") {
 				if (team || !StartIntoOnlineVersus(model, c)) {
@@ -1011,6 +1047,8 @@ Listed ListedFrom(const Json& item) {
 	p.game_name = Str(item, "gameName");
 	p.version  = Str(item, "version");
 	p.where    = WhereText(item.value("where", Json()));
+	p.team_invites = Bool(item, "teamInvites");
+	p.can_invite   = p.relation == "friend" || Bool(item, "canInvite");
 	if (p.status == "offline") p.status.clear();
 	p.name_here = p.status.empty() ? p.game_name : Str(item, "nameIn");
 	if (!p.status.empty() && p.name_here.empty() && p.game == g_host.game) p.name_here = p.game_name;
@@ -1101,19 +1139,20 @@ void Worker() {
 			action = Json();
 			continue;
 		}
-		if (local_op == "id_chat_settings") {
+		if (local_op == "id_chat_settings" || local_op == "id_invite_settings") {
 			// Straight to the ID service with this PC's ID (NHL 27's server passes only the friends ops it
 			// knows); without the ID file, through the game server like every other request.
+			const bool invites = local_op == "id_invite_settings";
 			const bool open    = action.value("open", true);
-			const Json data    = {{"op", "chat_settings"}, {"open", open}};
+			const Json data    = {{"op", invites ? "invite_settings" : "chat_settings"}, {"open", open}};
 			const auto account = IdAccount::Load();
 			const Reply reply  = account && CanReachIdService() ? IdService(IdAccount::SignedRequest(*account, data)) : Post(data);
 			std::lock_guard lock(g_mutex);
-			g_model.chat_setting_busy = false;
+			(invites ? g_model.invite_setting_busy : g_model.chat_setting_busy) = false;
 			if (reply.status == 200) {
-				g_model.open_chat    = open;
-				g_model.account_done = open ? "Players who are not your friends can message you."
-				                            : "Only your friends can message you now.";
+				(invites ? g_model.open_invites : g_model.open_chat) = open;
+				g_model.account_done = std::string(open ? "Players who are not your friends can " : "Only your friends can ") +
+				                       (invites ? "invite you to play" : "message you") + (open ? "." : " now.");
 				g_model.account_error.clear();
 			} else {
 				g_model.account_error = FailText(reply);
@@ -1174,7 +1213,9 @@ void Worker() {
 			std::lock_guard lock(g_mutex);
 			if (op == "search") {
 				if (reply.status == 200) {
-					g_model.search     = Players(reply.body.value("players", Json::array()));
+					g_model.search.clear();
+					for (const auto& item: reply.body.value("players", Json::array()))
+						if (item.is_object()) g_model.search.push_back(ListedFrom(item));
 					g_model.search_for = action.value("query", "");
 				}
 			} else if (op == "send" || op == "room_send") {
@@ -1449,9 +1490,10 @@ std::string StatusText(const Friend& f) {
 	return text.empty() ? place : text + " \xC2\xB7 " + place;
 }
 
-// A challenge needs both players in the same game and version, and the friend not in a match.
+// A challenge needs both players in the same game and version, the other one not in a match, and,
+// when they are not a friend, taking invites from everyone.
 bool CanPlay(const Model& model, const Friend& f) {
-	return Online(f) && f.status != "match" && !f.game.empty() && f.game == model.self_game &&
+	return f.can_invite && Online(f) && f.status != "match" && !f.game.empty() && f.game == model.self_game &&
 	       f.version == model.self_version && !g_host.modes.empty();
 }
 
@@ -1587,6 +1629,24 @@ int Remaining(const Challenge& c) {
 	return c.expires - static_cast<int>(std::chrono::duration_cast<std::chrono::seconds>(Clock::now() - c.seen).count());
 }
 
+void AskEveryone(Model& model, Clock::duration every, bool more = false);
+
+// Friends first, then the other players online in this game who can join a 2v2 as teammate.
+void TeammateMenu(Model& model, const Challenge& c) {
+	AskEveryone(model, EVERYONE_OPEN); // the player list carries the players who are not friends
+	bool any = false;
+	const auto item = [&](const Friend& f) {
+		if (!f.team_invites || !CanPlay(model, f) || f.id == c.peer) return;
+		any = true;
+		ImGui::PushID(f.id.c_str());
+		if (ImGui::MenuItem(f.name.c_str())) Queue({{"op", "challenge_teammate"}, {"id", c.id}, {"peer", f.id}});
+		ImGui::PopID();
+	};
+	for (const auto& f: model.friends) item(f);
+	for (const auto& p: model.everyone_online) item(AsFriend(model, p));
+	if (!any) ImGui::TextDisabled("No teammates available");
+}
+
 // The active challenge, as a card at the top of the panel. Returns true when one was drawn.
 void DrawChallengeCard(Model& model, float width) {
 	const auto active = std::find_if(model.challenges.begin(), model.challenges.end(), [](const Challenge& c) {
@@ -1602,7 +1662,7 @@ void DrawChallengeCard(Model& model, float width) {
 			line  = (c.incoming ? "Answered your post \xC2\xB7 " : "Online Versus \xC2\xB7 ") + mode + " \xC2\xB7 " + Clock2(Remaining(c));
 		} else {
 			title = c.teammate ? "Team up with " + c.name : c.incoming ? c.name + " challenges you" : "Challenge sent to " + c.name;
-			line  = (TeamMode(c.mode) ? mode : "Online Versus \xC2\xB7 " + mode) + " \xC2\xB7 " + Clock2(Remaining(c));
+			line  = (TeamMode(c.mode) ? mode : "Online Versus \xC2\xB7 " + mode) + (c.stranger ? " \xC2\xB7 Not a friend" : "") + " \xC2\xB7 " + Clock2(Remaining(c));
 		}
 	} else {
 		title = (c.teammate ? "With " : "You vs ") + c.name + " \xC2\xB7 " + mode;
@@ -1634,20 +1694,16 @@ void DrawChallengeCard(Model& model, float width) {
 		if (Button("Accept", true)) Queue({{"op", "challenge_respond"}, {"id", c.id}, {"accept", true}});
 		ImGui::SameLine();
 		if (Button("Decline")) Queue({{"op", "challenge_respond"}, {"id", c.id}, {"accept", false}});
+		if (c.stranger) { // someone who may be in no list of this player: the way to stop them is here
+			ImGui::SameLine();
+			if (Button("Block", false, true)) Queue({{"op", "block"}, {"peer", c.peer}});
+			if (ImGui::IsItemHovered()) ImGui::SetTooltip("They can no longer invite or message you");
+		}
 	} else {
 		if (c.can_invite) {
 			if (Button("Invite teammate", true)) ImGui::OpenPopup("teammates");
 			if (ImGui::BeginPopup("teammates")) {
-				bool any = false;
-				for (const auto& f: model.friends) {
-					if (!f.team_invites || f.id == c.peer || f.status == "match") continue;
-					any = true;
-					ImGui::PushID(f.id.c_str());
-					if (ImGui::MenuItem(f.name.c_str()))
-						Queue({{"op", "challenge_teammate"}, {"id", c.id}, {"peer", f.id}});
-					ImGui::PopID();
-				}
-				if (!any) ImGui::TextDisabled("No teammates available");
+				TeammateMenu(model, c);
 				ImGui::EndPopup();
 			}
 			ImGui::SameLine();
@@ -1663,19 +1719,7 @@ void FriendMenu(Model& model, const Friend& f, bool is_friend = true) {
 	if (!ImGui::BeginPopup("friend-menu")) return;
 	ImGui::TextColored(Vec(COL_MUTED), "%s", f.name.c_str());
 	ImGui::Separator();
-	if (ImGui::MenuItem("Message")) OpenChat(model, f.id);
-	if (!is_friend) {
-		// A chat with a player who is not a friend.
-		if (f.relation == "sent") {
-			if (ImGui::MenuItem("Cancel friend request")) Queue({{"op", "cancel_request"}, {"peer", f.id}});
-		} else if (ImGui::MenuItem(f.relation == "received" ? "Accept friend request" : "Add friend")) {
-			Queue({{"op", "request"}, {"peer", f.id}});
-		}
-		ImGui::Separator();
-		if (ImGui::MenuItem("Block")) Queue({{"op", "block"}, {"peer", f.id}});
-		ImGui::EndPopup();
-		return;
-	}
+	if (ImGui::MenuItem("Message")) OpenChat(model, f.id, f.name);
 	if (f.room_invite && ImGui::MenuItem(model.invite_label.empty() ? "Invite to dressing room" : "Invite to game")) {
 		Queue({{"op", "room_invite"}, {"session", model.invite_session}, {"peer", f.id}});
 	}
@@ -1690,6 +1734,16 @@ void FriendMenu(Model& model, const Friend& f, bool is_friend = true) {
 		}
 	}
 	ImGui::Separator();
+	if (!is_friend) {
+		if (f.relation == "sent") {
+			if (ImGui::MenuItem("Cancel friend request")) Queue({{"op", "cancel_request"}, {"peer", f.id}});
+		} else if (ImGui::MenuItem(f.relation == "received" ? "Accept friend request" : "Add friend")) {
+			Queue({{"op", "request"}, {"peer", f.id}});
+		}
+		if (ImGui::MenuItem("Block")) Queue({{"op", "block"}, {"peer", f.id}});
+		ImGui::EndPopup();
+		return;
+	}
 	if (ImGui::MenuItem("Remove friend")) Queue({{"op", "remove"}, {"peer", f.id}});
 	if (ImGui::MenuItem("Block")) Queue({{"op", "block"}, {"peer", f.id}});
 	ImGui::EndPopup();
@@ -1722,7 +1776,7 @@ void FriendRow(Model& model, const Friend& f, float width, bool is_friend = true
 	bool action_used = false;
 	if (hovered) {
 		const float button_h = S(22), vs_w = S(30), chat_w = S(38);
-		const bool  can_play = is_friend && CanPlay(model, f);
+		const bool  can_play = CanPlay(model, f);
 		if (is_friend && f.room_invite) {
 			const float invite_w = S(56);
 			ImGui::SetCursorScreenPos({right - invite_w, start.y + (height - button_h) / 2});
@@ -1770,7 +1824,7 @@ void FriendRow(Model& model, const Friend& f, float width, bool is_friend = true
 	                        : !is_friend && !f.last.text.empty()           ? (f.last.mine ? "You: " : "") + f.last.text
 	                                                                       : StatusText(f);
 	Text(draw, S(12), {text_x, start.y + S(22)}, f.unread > 0 ? COL_TEXT : COL_MUTED, Fit(S(12), sub, name_w));
-	if (is_friend) ModeMenu(f);
+	ModeMenu(f);
 	FriendMenu(model, f, is_friend);
 	if (clicked && !action_used) OpenChat(model, f.id);
 	ImGui::SetCursorScreenPos({start.x, start.y + height});
@@ -1828,7 +1882,7 @@ void DrawJoinCard(Model& model, float width) {
 }
 
 // Asks for the player list when it is older than `every` (or never loaded).
-void AskEveryone(Model& model, Clock::duration every, bool more = false) {
+void AskEveryone(Model& model, Clock::duration every, bool more) {
 	if (model.everyone_busy) return;
 	if (!more && Clock::now() - g_ui.everyone_asked < every) return;
 	g_ui.everyone_asked  = Clock::now();
@@ -1862,7 +1916,7 @@ void PlayersRow(Model& model, float width) {
 	const std::string title = (g_host.game.empty() ? std::string("CrossCreaseNet") : GameLabel(g_host.game)) + " players";
 	const float       text_w = width - S(36);
 	Text(draw, S(14.5f), {start.x + S(12), start.y + S(5)}, COL_TEXT, Fit(S(14.5f), title, text_w));
-	const std::string sub = model.everyone_registered >= 0 ? EveryoneSummary(model) : "Find players and add them as friends";
+	const std::string sub = model.everyone_registered >= 0 ? EveryoneSummary(model) : "Find players to play and add as friends";
 	Text(draw, S(12), {start.x + S(12), start.y + S(22)}, COL_MUTED, Fit(S(12), sub, text_w));
 	// A chevron, drawn (no font glyph needed).
 	const float cx = start.x + width - S(16), cy = start.y + height / 2;
@@ -2133,6 +2187,11 @@ void DrawChat(Model& model, float width, float height) {
 		peer = *friend_it;
 	} else if (const auto other = std::find_if(model.others.begin(), model.others.end(), by_id); other != model.others.end()) {
 		peer = *other;
+	} else if (const auto listed = std::find_if(model.everyone_online.begin(), model.everyone_online.end(),
+	                                            [&](const Listed& x) { return x.id == model.conversation; });
+	           listed != model.everyone_online.end()) {
+		peer = AsFriend(model, *listed);
+		AskEveryone(model, EVERYONE_OPEN); // keeps their status current while the chat is open
 	} else {
 		peer.id   = model.conversation;
 		peer.name = model.chat_name;
@@ -2155,7 +2214,7 @@ void DrawChat(Model& model, float width, float height) {
 	const std::string title = room ? model.room_label + " chat" : f->name;
 	const std::string sub   = room ? "Everyone in this " + std::string(model.room_label == "Match" ? "match" : "party")
 	                               : StatusText(*f);
-	const bool  can_play = !room && is_friend && CanPlay(model, *f);
+	const bool  can_play = !room && CanPlay(model, *f);
 	const float text_x   = line.x + S(30);
 	const float title_w  = width - S(30) - (can_play ? S(42) : 0.0f);
 	Text(draw, S(14.5f), {text_x, line.y + S(1)}, COL_TEXT, Fit(S(14.5f), title, title_w));
@@ -2248,20 +2307,24 @@ bool RelationButton(const std::string& id, const std::string& relation, float bu
 	return false;
 }
 
-// One player in the list: status dot, name, where they are (or their name in this game), and Add.
-void ListedRow(Model& model, const Listed& p, float width) {
+// One player in the player list or the search: status dot, name, where they are (or their name in this
+// game), VS while they can be challenged, and Add. True when a friend request went out or was answered.
+bool ListedRow(Model& model, const Listed& p, float width) {
 	ImGui::PushID(p.id.c_str());
 	auto*        draw     = ImGui::GetWindowDrawList();
 	const ImVec2 start    = ImGui::GetCursorScreenPos();
 	const float  height   = S(40);
+	const Friend f        = AsFriend(model, p);
+	const bool   can_play = CanPlay(model, f);
 	// A click opens the chat with them (they may take messages from friends only: the chat says so).
-	ImGui::SetNextItemAllowOverlap(); // Add sits on top of the row
-	if (ImGui::InvisibleButton("row", {width, height})) OpenChat(model, p.id, p.name);
+	ImGui::SetNextItemAllowOverlap(); // VS and Add sit on top of the row
+	const bool clicked = ImGui::InvisibleButton("row", {width, height});
+	if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) ImGui::OpenPopup("friend-menu");
 	if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenOverlappedByItem)) {
 		draw->AddRectFilled(start, {start.x + width, start.y + height}, COL_HOVER, S(8));
 	}
 	ImGui::SetCursorScreenPos(start);
-	const float  button_w = S(70), button_h = ImGui::GetFrameHeight();
+	const float  button_w = S(70), button_h = ImGui::GetFrameHeight(), vs_w = S(36);
 	const bool   online   = !p.status.empty();
 	const ImVec2 dot {start.x + S(14), start.y + height / 2};
 	if (online) {
@@ -2270,12 +2333,10 @@ void ListedRow(Model& model, const Listed& p, float width) {
 		draw->AddCircle(dot, S(4), COL_MUTED, 0, S(1.3f));
 	}
 	const float text_x = start.x + S(28);
-	const float name_w = width - S(28) - button_w - S(10);
+	const float name_w = width - S(28) - button_w - S(10) - (can_play ? vs_w + S(4) : 0.0f);
 	Text(draw, S(14.5f), {text_x, start.y + S(5)}, online ? COL_TEXT : COL_MUTED, Fit(S(14.5f), p.name, name_w));
 	std::string sub;
 	if (online) {
-		Friend f;
-		f.name = p.name, f.status = p.status, f.mode = p.mode, f.game = p.game, f.game_name = p.game_name, f.where = p.where;
 		sub = StatusText(f);
 	} else if (!p.name_here.empty() && p.name_here != p.name) {
 		sub = GameLabel(g_host.game) + " as " + p.name_here;
@@ -2283,11 +2344,29 @@ void ListedRow(Model& model, const Listed& p, float width) {
 		sub = "Offline";
 	}
 	Text(draw, S(12), {text_x, start.y + S(22)}, COL_MUTED, Fit(S(12), sub, name_w));
-	ImGui::SetCursorScreenPos({start.x + width - button_w - S(4), start.y + (height - button_h) / 2});
-	if (RelationButton(p.id, p.relation, button_w)) AskEveryone(model, {}, false);
+	const float button_y = start.y + (height - button_h) / 2;
+	const float button_x = start.x + width - button_w - S(4);
+	if (can_play) {
+		ImGui::SetCursorScreenPos({button_x - vs_w - S(4), button_y});
+		if (Button("VS", false, false, vs_w)) OpenModeMenu(f);
+		if (ImGui::IsItemHovered()) ImGui::SetTooltip(f.team_invites ? "Choose a challenge" : "Challenge to Online Versus");
+	}
+	ImGui::SetCursorScreenPos({button_x, button_y});
+	bool changed = false;
+	if (p.relation == "friend") {
+		ImGui::BeginDisabled();
+		Button("Friend", false, true, button_w);
+		ImGui::EndDisabled();
+	} else {
+		changed = RelationButton(p.id, p.relation, button_w);
+	}
+	ModeMenu(f);
+	FriendMenu(model, f, p.relation == "friend");
+	if (clicked) OpenChat(model, p.id, p.name);
 	ImGui::SetCursorScreenPos({start.x, start.y + height});
 	ImGui::Dummy({width, 0});
 	ImGui::PopID();
+	return changed;
 }
 
 // Every player of this game on CrossCreaseNet: who is online now, then everyone else by name.
@@ -2317,12 +2396,16 @@ void DrawEveryone(Model& model, float width) {
 	const float inner = ImGui::GetContentRegionAvail().x;
 	if (!model.everyone_online.empty()) {
 		SectionLabel(("Online now \xC2\xB7 " + std::to_string(model.everyone_online.size())).c_str());
-		for (const auto& p: model.everyone_online) ListedRow(model, p, inner);
+		for (const auto& p: model.everyone_online) {
+			if (ListedRow(model, p, inner)) AskEveryone(model, {});
+		}
 	}
 	if (!model.everyone.empty()) {
 		ImGui::Dummy({0, S(4)});
 		SectionLabel("All players");
-		for (const auto& p: model.everyone) ListedRow(model, p, inner);
+		for (const auto& p: model.everyone) {
+			if (ListedRow(model, p, inner)) AskEveryone(model, {});
+		}
 		if (model.everyone.size() < static_cast<size_t>(model.everyone_total)) {
 			ImGui::Dummy({0, S(4)});
 			if (Button(model.everyone_busy ? "Loading..." : "Show more", false, false, inner) && !model.everyone_busy) {
@@ -2344,7 +2427,7 @@ void DrawAdd(Model& model, float width) {
 	}
 	ImGui::SameLine();
 	ImGui::AlignTextToFramePadding();
-	ImGui::TextUnformatted("Add friends");
+	ImGui::TextUnformatted("Find players");
 	ImGui::Dummy({0, S(2)});
 	ImGui::SetNextItemWidth(width);
 	if (g_ui.focus_input) {
@@ -2371,19 +2454,7 @@ void DrawAdd(Model& model, float width) {
 			ImGui::TextColored(Vec(COL_MUTED), "No player with that name.");
 		}
 		for (const auto& p: model.search) {
-			ImGui::PushID(p.id.c_str());
-			ImGui::AlignTextToFramePadding();
-			const float button_w = S(70);
-			ImGui::TextUnformatted(Fit(ImGui::GetFontSize(), p.name, width - button_w - S(8)).c_str());
-			ImGui::SameLine(width - button_w);
-			if (p.relation == "friend") {
-				ImGui::BeginDisabled();
-				Button("Friend", false, true, button_w);
-				ImGui::EndDisabled();
-			} else if (RelationButton(p.id, p.relation, button_w)) {
-				g_ui.query_sent.clear(); // search again: the result shows the new relation
-			}
-			ImGui::PopID();
+			if (ListedRow(model, p, width)) g_ui.query_sent.clear(); // search again: the result shows the new relation
 		}
 		ImGui::PopID();
 	}
@@ -2738,6 +2809,26 @@ void DrawAccount(Model& model, float width) {
 		ImGui::PopStyleColor(2);
 		if (setting_busy) ImGui::EndDisabled();
 		Muted(open ? "Friends can always write to you." : "Only friends, and players you wrote to first, can write to you.", width);
+		ImGui::Dummy({0, S(10)});
+	}
+	if (model.has_open_invites) {
+		// Invites to play from players who are not friends (on by default), saved the same way.
+		Heading("Invites to play");
+		bool open = model.open_invites;
+		const bool setting_busy = model.invite_setting_busy;
+		if (setting_busy) ImGui::BeginDisabled();
+		ImGui::PushStyleColor(ImGuiCol_FrameBg, Vec(COL_SURFACE));
+		ImGui::PushStyleColor(ImGuiCol_CheckMark, Vec(COL_CREASE));
+		if (ImGui::Checkbox("Players who are not my friends can invite me", &open)) {
+			model.invite_setting_busy = true;
+			model.open_invites        = open;
+			model.account_error.clear();
+			model.account_done.clear();
+			Queue({{"op", "id_invite_settings"}, {"open", open}});
+		}
+		ImGui::PopStyleColor(2);
+		if (setting_busy) ImGui::EndDisabled();
+		Muted(open ? "You can decline any invite, and block a player." : "Only friends can invite you to play.", width);
 		ImGui::Dummy({0, S(10)});
 	}
 	if (!CanReachIdService()) {
