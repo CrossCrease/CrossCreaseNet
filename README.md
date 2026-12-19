@@ -23,7 +23,9 @@ Repository: [CrossCrease/CrossCreaseNet](https://github.com/CrossCrease/CrossCre
   and mark eligible friends with `roomInvite` in the state reply. While
   available, hover a friend for **Invite** or right-click for **Invite to
   dressing room**. The panel sends `room_invite` with `peer` and `session`
-  through the host. The game server verifies the friendship and live room.
+  through the host. The game server verifies the player and live room.
+  Players who are not friends but can be invited come in `invitePlayers`
+  (`id`, `name`, `gameName`) and get the same **Invite**.
   `RoomInvitees` supplies the matching native picker with game names.
   An optional `inviteLabel` identifies the host session in the tooltip and picker.
   Without it the panel retains the dressing room wording.

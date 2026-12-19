@@ -4,6 +4,9 @@ Changes to the CrossCrease friends panel. Semantic versioning; the version is in
 
 ## Unreleased
 
+- Invite players who are not friends to a dressing room or private game: Invite shows in the player list, the search and
+  Messages for the players the game server lists in `invitePlayers`, and the game's own picker lists them after the friends.
+
 - Invite players who are not friends: VS shows on every online player in the same game and version, in the player list,
   the search, Messages and an open chat, with the same modes as for friends (right-click works there too). A 2v2 captain
   can pick a teammate who is not a friend. An invite from a player who is not a friend says so and has Block next to
