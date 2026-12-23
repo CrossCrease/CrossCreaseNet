@@ -102,6 +102,7 @@ struct Friend {
 	std::string relation; // players who are not friends (chats in "others"): none, sent, received
 	bool team_invites = false;
 	bool custom_invites = false;
+	bool room_invite = false;
 	bool can_invite   = true; // they take invites to play from this player (always, between friends)
 };
 
@@ -161,6 +162,10 @@ struct Model {
 	Reach                  reach = Reach::Starting;
 	std::string            reach_text; // the service's reason when friends are not available
 	std::string            self_id, self_name, self_status;
+	std::string            invite_session;
+	std::string            invite_label;
+	// Players who are not friends and can be invited to that session: ID -> name in this game.
+	std::map<std::string, std::string> invite_players;
 	std::string            self_game, self_version; // the game this ID is running right now
 	bool                   self_team_invites = false;
 	bool                   self_custom_invites = false;
@@ -465,6 +470,7 @@ Friend AsFriend(const Model& model, const Listed& p) {
 	f.team_invites = p.team_invites && TeamInvitesOpen(model, p.status);
 	f.custom_invites = p.custom_invites && CustomInvitesOpen(model, p.status);
 	f.can_invite   = p.can_invite;
+	f.room_invite  = model.invite_players.contains(p.id);
 	return f;
 }
 
@@ -485,6 +491,14 @@ void ApplyState(Model& model, Seen& seen, const Json& body, const std::string& a
 	model.self_id   = Str(body.value("self", Json::object()), "id");
 	model.self_name = Str(body.value("self", Json::object()), "name");
 	model.self_status = Str(body.value("self", Json::object()), "status");
+	model.invite_session = Str(body, "inviteSession");
+	model.invite_label = Str(body, "inviteLabel");
+	model.invite_players.clear();
+	if (!model.invite_session.empty()) {
+		for (const auto& item: body.value("invitePlayers", Json::array())) {
+			if (item.is_object()) model.invite_players[Str(item, "id")] = Str(item, "gameName");
+		}
+	}
 	model.self_game    = Str(body.value("self", Json::object()), "game");
 	model.self_version = Str(body.value("self", Json::object()), "version");
 	{
@@ -514,6 +528,7 @@ void ApplyState(Model& model, Seen& seen, const Json& body, const std::string& a
 			f.game_name = Str(item, "gameName");
 			f.version   = Str(item, "version");
 			f.custom_invites = Bool(item, "customInvites") && CustomInvitesOpen(model, f.status);
+			f.room_invite = (Bool(item, "roomInvite") && !model.invite_session.empty()) || model.invite_players.contains(f.id);
 			f.team_invites = Bool(item, "teamInvites") && TeamInvitesOpen(model, f.status);
 			// An ID service that does not know invites between non-friends sends no canInvite for "others".
 			f.can_invite   = std::string_view(key) == "friends" || Bool(item, "canInvite");
@@ -1244,6 +1259,8 @@ void Worker() {
 			}
 			if (reply.status != 200 && op != "search") {
 				Notice(g_model, reply.status == 0 ? "The server cannot be reached." : Str(reply.body, "error"));
+			} else if (op == "room_invite" && reply.status == 200) {
+				Notice(g_model, "Invitation sent.");
 			} else if (op == "request" && reply.status == 200) {
 				Notice(g_model, Bool(reply.body, "friends") ? "You are now friends." : "Friend request sent.");
 			} else if (op == "answer" && reply.status == 200) {
@@ -1758,6 +1775,9 @@ void FriendMenu(Model& model, const Friend& f, bool is_friend = true) {
 	ImGui::TextColored(Vec(COL_MUTED), "%s", f.name.c_str());
 	ImGui::Separator();
 	if (ImGui::MenuItem("Message")) OpenChat(model, f.id, f.name);
+	if (f.room_invite && ImGui::MenuItem(model.invite_label.empty() ? "Invite to dressing room" : "Invite to game")) {
+		Queue({{"op", "room_invite"}, {"session", model.invite_session}, {"peer", f.id}});
+	}
 	const bool can_play = CanPlay(model, f);
 	if (ImGui::BeginMenu("Invite to play", can_play)) {
 		InviteChoices(f);
@@ -1807,7 +1827,20 @@ void FriendRow(Model& model, const Friend& f, float width, bool is_friend = true
 	if (hovered) {
 		const float button_h = S(22), vs_w = S(30), chat_w = S(38);
 		const bool  can_play = CanPlay(model, f);
-		if (can_play) {
+		if (f.room_invite) {
+			const float invite_w = S(56);
+			ImGui::SetCursorScreenPos({right - invite_w, start.y + (height - button_h) / 2});
+			ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, {S(4), S(2)});
+			if (Button("Invite", true, false, invite_w)) {
+				Queue({{"op", "room_invite"}, {"session", model.invite_session}, {"peer", f.id}});
+				action_used = true;
+			}
+			if (ImGui::IsItemHovered()) {
+				ImGui::SetTooltip("Invite to %s", model.invite_label.empty() ? "your dressing room" : model.invite_label.c_str());
+			}
+			ImGui::PopStyleVar();
+			right -= invite_w + S(4);
+		} else if (can_play) {
 			ImGui::SetCursorScreenPos({right - vs_w, start.y + (height - button_h) / 2});
 			ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, {S(4), S(2)});
 			if (Button("VS", false, false, vs_w)) {
@@ -2341,7 +2374,7 @@ bool ListedRow(Model& model, const Listed& p, float width) {
 		draw->AddRectFilled(start, {start.x + width, start.y + height}, COL_HOVER, S(8));
 	}
 	ImGui::SetCursorScreenPos(start);
-	const float  button_w = S(70), button_h = ImGui::GetFrameHeight(), vs_w = S(36);
+	const float  button_w = S(70), button_h = ImGui::GetFrameHeight(), vs_w = S(f.room_invite ? 56 : 36);
 	const bool   online   = !p.status.empty();
 	const ImVec2 dot {start.x + S(14), start.y + height / 2};
 	if (online) {
@@ -2350,7 +2383,7 @@ bool ListedRow(Model& model, const Listed& p, float width) {
 		draw->AddCircle(dot, S(4), COL_MUTED, 0, S(1.3f));
 	}
 	const float text_x = start.x + S(28);
-	const float name_w = width - S(28) - button_w - S(10) - (can_play ? vs_w + S(4) : 0.0f);
+	const float name_w = width - S(28) - button_w - S(10) - (f.room_invite || can_play ? vs_w + S(4) : 0.0f);
 	Text(draw, S(14.5f), {text_x, start.y + S(5)}, online ? COL_TEXT : COL_MUTED, Fit(S(14.5f), p.name, name_w));
 	std::string sub;
 	if (online) {
@@ -2363,7 +2396,15 @@ bool ListedRow(Model& model, const Listed& p, float width) {
 	Text(draw, S(12), {text_x, start.y + S(22)}, COL_MUTED, Fit(S(12), sub, name_w));
 	const float button_y = start.y + (height - button_h) / 2;
 	const float button_x = start.x + width - button_w - S(4);
-	if (can_play) {
+	if (f.room_invite) {
+		ImGui::SetCursorScreenPos({button_x - vs_w - S(4), button_y});
+		if (Button("Invite", false, false, vs_w)) {
+			Queue({{"op", "room_invite"}, {"session", model.invite_session}, {"peer", f.id}});
+		}
+		if (ImGui::IsItemHovered()) {
+			ImGui::SetTooltip("Invite to %s", model.invite_label.empty() ? "your dressing room" : model.invite_label.c_str());
+		}
+	} else if (can_play) {
 		ImGui::SetCursorScreenPos({button_x - vs_w - S(4), button_y});
 		if (Button("VS", false, false, vs_w)) OpenModeMenu(f);
 		if (ImGui::IsItemHovered()) ImGui::SetTooltip((f.team_invites || f.custom_invites) ? "Choose a challenge" : "Challenge to Online Versus");
@@ -3196,6 +3237,19 @@ void Start(Host host) {
 	g_enabled.store(true);
 	std::thread(Worker).detach();
 	if (g_host.log) g_host.log("CrossCrease friends: started (F3 opens the friends panel)");
+}
+
+bool RoomInvitees(const std::string& session, std::vector<std::string>& names, std::string* label) {
+	std::lock_guard lock(g_mutex);
+	if (session.empty() || session != g_model.invite_session) return false;
+	if (label) *label = g_model.invite_label;
+	for (const auto& f: g_model.friends) {
+		if (f.room_invite && !f.game_name.empty()) names.push_back(f.game_name);
+	}
+	for (const auto& [id, name]: g_model.invite_players) { // after the friends: everyone else who can come
+		if (!name.empty() && std::find(names.begin(), names.end(), name) == names.end()) names.push_back(name);
+	}
+	return true;
 }
 
 std::string SelfStatus() {

@@ -8,12 +8,19 @@ Changes to the CrossCrease friends panel. Semantic versioning; the version is in
 
 - Group game invites in one menu and show Custom Match when both players support it, friends or not.
 
+- Invite players who are not friends to a dressing room or private game: Invite shows in the player list, the search and
+  Messages for the players the game server lists in `invitePlayers`, and the game's own picker lists them after the friends.
+
 - Invite players who are not friends: VS shows on every online player in the same game and version, in the player list,
   the search, Messages and an open chat, with the same modes as for friends (right-click works there too). A 2v2 captain
   can pick a teammate who is not a friend. An invite from a player who is not a friend says so and has Block next to
   Accept and Decline. Your ID has the setting "Players who are not my friends can invite me" (on by default). Search
   results show where each player is. Needs the ID service's `canInvite`, `peerFriend` and `invite_settings`; with an
   older service invites stay between friends.
+
+- Show the session name for game invitations in the panel and native picker.
+
+- Offer Invite on eligible friends in a dressing room and share that list with the game’s invitation picker.
 
 - Add teammate invitations, readiness counts and cancellation notices to four-player challenges in supported games.
 
