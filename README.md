@@ -13,6 +13,13 @@ Repository: [CrossCrease/CrossCreaseNet](https://github.com/CrossCrease/CrossCre
   unless a player turns that off under Your ID.
 - Online Versus challenges between players in the same game and version, friends or not. Players who only want
   invites from friends say so under Your ID; the ID service marks everyone else with `canInvite`.
+  The VS button and **Invite to play** submenu use the same list. A host may
+  supply a separate `custom_invite` with in-game instructions. Both players
+  must advertise support. With `start_custom_search`, the guest sees
+  `custom_prompt` before accepting and `custom_guest` after. The panel only
+  starts the search after a local acceptance and a matching `reservedCustom`
+  ID in the server reply. Team entries are grouped by their `group` label
+  in declaration order. Private invite choices stay off public match posts.
 - Direct team challenges when the host supplies `team_invites` and both
   players have the server's `teamInvites` capability. The VS button offers
   a choice of modes. Accepted team challenges show the host's instructions

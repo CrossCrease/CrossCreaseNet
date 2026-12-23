@@ -38,6 +38,7 @@ struct Reply {
 
 struct TeamInvite {
     std::string id, label, instructions;
+    std::string group = "Team play";
 };
 
 struct Host {
@@ -70,6 +71,12 @@ struct Host {
     std::function<Reply(const std::string& url, const std::string& body)> https_post;
     // Direct challenges only. These modes never appear in public posts.
     std::vector<TeamInvite> team_invites;
+    // Private Versus search with rules selected in the game. Empty when unsupported.
+    TeamInvite custom_invite;
+    // The guest explicitly starts a search from the selected game tile. Only run
+    // after the game server confirms it reserved this invite for the two players.
+    std::string custom_prompt, custom_guest;
+    std::function<void()> start_custom_search;
 };
 
 // Starts the panel (once). Without host.post the panel stays off.
