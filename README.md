@@ -11,7 +11,8 @@ Repository: [CrossCrease/CrossCreaseNet](https://github.com/CrossCrease/CrossCre
 - Friend requests and player search (by CrossCrease name or by a name used in any game).
 - Private chat, and the chat of the current match or party. Players who are not friends can write to each other too,
   unless a player turns that off under Your ID.
-- Online Versus challenges between friends in the same game and version.
+- Online Versus challenges between players in the same game and version, friends or not. Players who only want
+  invites from friends say so under Your ID; the ID service marks everyone else with `canInvite`.
   The VS button and **Invite to play** submenu use the same list. A host may
   supply a separate `custom_invite` with in-game instructions. Both players
   must advertise support. With `start_custom_search`, the guest sees
@@ -20,7 +21,7 @@ Repository: [CrossCrease/CrossCreaseNet](https://github.com/CrossCrease/CrossCre
   ID in the server reply. Team entries are grouped by their `group` label
   in declaration order. Private invite choices stay off public match posts.
 - Direct team challenges when the host supplies `team_invites` and both
-  friends have the server's `teamInvites` capability. The VS button offers
+  players have the server's `teamInvites` capability. The VS button offers
   a choice of modes. Accepted team challenges show the host's instructions
   without invoking Online Versus navigation or changing public posts.
   For a 2v2 challenge, each captain chooses **Invite teammate**. The panel
@@ -130,7 +131,7 @@ of that game's CrossCreaseNet players are online now, how many are in the game, 
 are; it opens the player list under **Add friends** (with an empty search). The list shows who is
 online now (in this game, another CrossCrease game or the CrossCrease launcher, with their name and
 where they are), then every other player of the game by name, 50 at a time (**Show more**), each
-with **Add** (or **Accept** / **Cancel** for a request either way). Friends and blocked players are
+with **VS** while they can be challenged, and **Add** (or **Accept** / **Cancel** for a request either way). Friends and blocked players are
 left out. The panel asks the ID service directly (`players` with `game`, signed with the ID file;
 every 10 seconds while the list is open, every 30 seconds for the count while the panel is open),
 so game servers need nothing new; Add still goes through the game server (`request`). Without an
